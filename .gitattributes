@@ -1,1 +1,3 @@
 *.patch -text
+# Сценарии и службы для Linux (Astra): только LF, иначе bash/systemd на ПК их не прочтут.
+MESSENGER/desktop-client/linux/** text eol=lf
