@@ -2260,6 +2260,17 @@ function toRoom(v) {
   return typeof v === 'string' && v.length && v.length <= 64 ? v : null;
 }
 
+// Соединение, с которого человек что-то сделал (печатает, отправил), — «в сети». Достаточно этого
+// одного сокета: в снимке присутствия любое активное соединение делает человека «в сети».
+function markSocketActive(ws) {
+  const meta = connMeta.get(ws);
+  if (!meta || meta.state !== 'idle') return;
+  meta.state = 'active';
+  meta.idleSince = null;
+  meta.lastSeen = Date.now();
+  broadcastPresence();
+}
+
 function handleClientMessage(ws, user, msg) {
     if (!msg || typeof msg !== 'object') return;
 
@@ -2300,6 +2311,13 @@ function handleClientMessage(ws, user, msg) {
       broadcastPresence();
       return;
     }
+
+    // Печатает или отправляет — значит, человек за компьютером, даже если его клиент ещё числит его
+    // «отошёл»: клиент сообщает бездействие по таймеру раз в 15 секунд (startIdleWatch в main.js),
+    // и вернувшийся к ПК человек успевал написать раньше очередной отметки. Получатель тогда
+    // секунды видел у автора «отошёл» рядом с только что пришедшим сообщением (жалоба 2026-11-27).
+    // Теперь «в сети» уходит сразу — раньше самого сообщения: broadcastPresence синхронна.
+    if (msg.type === 'typing' || msg.type === 'send') markSocketActive(ws);
 
     // "Печатает..." — ничего не сохраняем, чистый ретранслятор с throttle на СТОРОНЕ КЛИЕНТА
     // (см. sendTyping в chat.html); индикатор у получателя гаснет сам по таймауту без нового

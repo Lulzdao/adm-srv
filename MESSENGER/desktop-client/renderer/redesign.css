@@ -267,7 +267,12 @@ mark.hl { background: var(--accent-a35); color: var(--text); padding: 0 2px; }
 .msg .file.downloading .fi, .msg .file.done .fi { width: 34px; height: 34px; }
 .msg .file.downloading .fi .fi-progress .ring-bg { stroke: var(--accent-ink); opacity: .25; }
 .msg .file.downloading .fi .fi-progress .ring-bar { stroke: var(--accent-ink); }
-.msg .file.downloading .fi .fi-pct { color: var(--accent-ink); }
+.msg .file.downloading .fi .fi-pct { color: var(--accent-ink); font-size: 8px; }
+/* Кольцо хода скачивания: правило выше (.fi svg — 17px) задевало и его — кольцо выходило мелким и
+   прижатым к левому верхнему углу места под него (24px), «криво». Кольцу — своё место по центру
+   значка и свой размер. */
+.msg .file.downloading .fi .fi-progress { width: 26px; height: 26px; }
+.msg .file.downloading .fi .fi-progress svg { width: 26px; height: 26px; }
 .msg .file.done .fi .fi-check { background: none; color: var(--accent-ink); }
 .msg .file.file-deleted .fi { background: var(--panel-3); color: var(--muted); }
 .msg .files-time { padding: 4px 6px 0; margin: 0; font-size: 10px; }
