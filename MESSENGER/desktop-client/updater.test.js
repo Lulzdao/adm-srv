@@ -122,3 +122,19 @@ test('сервер недоступен или на нём нет файлов �
   } finally { await srv.close(); }
   await assert.rejects(prepare({ serverUrl: 'http://127.0.0.1:1', track: 'win10', installedVersion: '1.0.26', makeDir: tempDir }));
 });
+
+test('сборка linux: описание версии — latest-linux.yml, пакет — .deb', async () => {
+  const body = crypto.randomBytes(200 * 1024);
+  const srv = await feed({
+    '/updates/linux/latest-linux.yml': ymlFor('1.1.40', 'iskra-desktop_1.1.40_amd64.deb', body),
+    '/updates/linux/iskra-desktop_1.1.40_amd64.deb': body,
+  });
+  const dir = tempDir();
+  try {
+    const r = await prepare({ serverUrl: srv.url, track: 'linux', installedVersion: '1.1.34', makeDir: () => dir });
+    assert.strictEqual(r.update, true);
+    assert.strictEqual(r.installer, path.join(dir, 'iskra-desktop_1.1.40_amd64.deb'));
+    assert.ok(fs.readFileSync(r.installer).equals(body));
+    assert.ok(!srv.hits.includes('/updates/linux/latest.yml'), 'latest.yml (Windows) не спрашивали');
+  } finally { await srv.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});

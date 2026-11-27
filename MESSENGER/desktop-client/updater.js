@@ -68,7 +68,9 @@ function parseLatestYml(text) {
   const sha512 = top('sha512');
   const sizeMatch = /^\s+size:\s*(\d+)\s*$/m.exec(String(text || ''));
   if (!parseVersion(version)) throw new Error('в latest.yml нет номера версии');
-  if (!file || !/^[A-Za-z0-9][A-Za-z0-9._-]*\.exe$/.test(file)) throw new Error('в latest.yml нет имени установщика');
+  // .exe — Windows, .deb — Astra Linux (сборка linux). Годится ли расширение на этой машине, сверяет ещё и
+  // сценарий, который ставит (iskra-update.ps1 / iskra-update.sh).
+  if (!file || !/^[A-Za-z0-9][A-Za-z0-9._-]*\.(exe|deb)$/.test(file)) throw new Error('в latest.yml нет имени установщика');
   if (!sha512 || !/^[A-Za-z0-9+/]{86}==$/.test(sha512)) throw new Error('в latest.yml нет контрольной суммы');
   return { version, file, sha512, size: sizeMatch ? Number(sizeMatch[1]) : null };
 }
@@ -136,7 +138,8 @@ async function download(url, ca, file, expectedSize) {
  */
 async function prepare({ serverUrl, track, installedVersion, ca, makeDir }) {
   const base = `${serverUrl}/updates/${track}`;
-  const info = parseLatestYml(await fetchText(`${base}/latest.yml`, ca));
+  // electron-builder для Linux описывает версию в latest-linux.yml, для Windows — в latest.yml.
+  const info = parseLatestYml(await fetchText(`${base}/${track === 'linux' ? 'latest-linux.yml' : 'latest.yml'}`, ca));
   if (!isNewer(info.version, installedVersion)) return { update: false, published: info.version, installed: installedVersion };
 
   const dir = makeDir();
@@ -154,10 +157,14 @@ async function prepare({ serverUrl, track, installedVersion, ca, makeDir }) {
 
 // ---------- обвязка для запуска заданием ----------
 
+const IS_LINUX = process.platform === 'linux';
 const PROGRAM_DATA = process.env.ProgramData || 'C:\\ProgramData';
-const POLICY_PATH = path.join(PROGRAM_DATA, 'Iskra', 'config.json');
-const LOG_PATH = path.join(PROGRAM_DATA, 'Iskra', 'updater.log');
+// Linux (Astra): политика — /etc/iskra/config.json (как у клиента), журнал — /var/log/iskra, загрузки —
+// /var/cache/iskra-update (служба iskra-update работает от root).
+const POLICY_PATH = IS_LINUX ? '/etc/iskra/config.json' : path.join(PROGRAM_DATA, 'Iskra', 'config.json');
+const LOG_PATH = IS_LINUX ? '/var/log/iskra/updater.log' : path.join(PROGRAM_DATA, 'Iskra', 'updater.log');
 const SYSTEM_ROOT = process.env.SystemRoot || 'C:\\Windows';
+const DOWNLOAD_ROOT = IS_LINUX ? '/var/cache/iskra-update' : path.join(SYSTEM_ROOT, 'Temp');
 
 function log(text) {
   try {
@@ -181,6 +188,15 @@ function trustAnchors(policy) {
   // Команда и разбор — в root-store.js: на Windows 7 прежний вывод резался PowerShell 2.0 на обрывки,
   // и хранилище не работало вовсе (2026-10-23).
   let fromStore = 0;
+  if (IS_LINUX) {
+    try {
+      const pems = require('./linux-trust').splitPemBundle(fs.readFileSync('/etc/ssl/certs/ca-certificates.crt', 'utf8'));
+      anchors.push(...pems);
+      fromStore = pems.length;
+    } catch (err) { log(`linux root store unreadable: ${String((err && err.message) || err)}`); }
+    if (!fromStore) log('linux root store: 0 certificates');
+    return anchors;
+  }
   try {
     const out = execFileSync(path.join(SYSTEM_ROOT, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
       ['-NoProfile', '-NonInteractive', '-InputFormat', 'None', '-Command', ROOT_STORE_COMMAND],
@@ -200,6 +216,14 @@ function trustAnchors(policy) {
 // Свежая папка под установщик, закрытая для всех, кроме системы и администраторов. Наследование
 // прав снимается ДО того, как в ней появится файл. Не удалось закрыть — не качаем вовсе.
 function makeSecureDir() {
+  if (IS_LINUX) {
+    // Служба работает от root: папка root:root 0700 — сотрудник в неё ничего не подложит.
+    fs.mkdirSync(DOWNLOAD_ROOT, { recursive: true, mode: 0o700 });
+    fs.chmodSync(DOWNLOAD_ROOT, 0o700);
+    const d = fs.mkdtempSync(path.join(DOWNLOAD_ROOT, 'iskra-update-'));
+    fs.chmodSync(d, 0o700);
+    return d;
+  }
   const dir = fs.mkdtempSync(path.join(SYSTEM_ROOT, 'Temp', 'iskra-update-'));
   try {
     execFileSync(path.join(SYSTEM_ROOT, 'System32', 'icacls.exe'),
@@ -232,7 +256,7 @@ function presentedRoot(serverUrl) {
 
 // Остатки прежних запусков (прервали, выключили компьютер посреди загрузки).
 function removeStaleDirs() {
-  const temp = path.join(SYSTEM_ROOT, 'Temp');
+  const temp = DOWNLOAD_ROOT;
   try {
     for (const name of fs.readdirSync(temp)) {
       if (!name.startsWith('iskra-update-')) continue;
@@ -251,7 +275,7 @@ async function main() {
   const { policy } = parseMachinePolicy(raw, (f) => fs.readFileSync(f, 'utf8'), POLICY_PATH);
 
   const track = pkg.buildTrack;
-  if (track !== 'win7' && track !== 'win10') throw new Error(`сборка «${track || 'из исходников'}» сама не обновляется`);
+  if (track !== 'win7' && track !== 'win10' && track !== 'linux') throw new Error(`сборка «${track || 'из исходников'}» сама не обновляется`);
 
   removeStaleDirs();
   const serverUrl = resolveServerUrl(policy, SERVER_URL);

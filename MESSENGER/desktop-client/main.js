@@ -9,6 +9,7 @@ const https = require('https');
 const tls = require('tls');
 const { diagnoseServer } = require('./diagnose');
 const { ROOT_STORE_COMMAND, pemsFromStoreOutput } = require('./root-store');
+const { isChainTrusted, chainFromElectron, splitPemBundle } = require('./linux-trust');
 const { parseMachinePolicy } = require('./policy');
 const { detectCanElevate, updatePlan, canUpdateOnCommand } = require('./elevation');
 const { isRemoteHost, viewerArgs, viewerCandidates, launchViewer, defaultVncUser, credentialArgs, parsePing } = require('./remote');
@@ -72,7 +73,16 @@ const EXTRA_CA_DIR = path.join(__dirname, 'ca'); // сюда можно доло
 // Корни из хранилища Windows (LocalMachine\Root — именно туда групповые политики кладут корневые
 // сертификаты домена). Синхронно и один раз при старте: список нужен до первого сетевого запроса.
 // Команда и разбор — в root-store.js (там же — почему на Windows 7 хранилище раньше не читалось).
+// На Linux (Astra) — системное хранилище Debian: один файл со всеми корнями, его собирает
+// update-ca-certificates (туда же postinst пакета кладёт корень организации).
+const LINUX_CA_BUNDLE = '/etc/ssl/certs/ca-certificates.crt';
 function readWindowsRootStore() {
+  if (process.platform === 'linux') {
+    try { return splitPemBundle(fs.readFileSync(LINUX_CA_BUNDLE, 'utf8')); } catch (err) {
+      logLocal('linux_ca_store_unreadable', { message: String((err && err.message) || err) });
+      return [];
+    }
+  }
   if (process.platform !== 'win32') return [];
   try {
     const { execFileSync } = require('child_process');
@@ -125,7 +135,29 @@ function collectTrustAnchors() {
   for (const pem of machinePolicy.extraCa) anchors.push(pem);
 
   logLocal('ca_anchors_loaded', { fromWindowsStore: fromStore.length, total: anchors.length }, 'INFO');
+  trustAnchorsPem = anchors;
   return anchors;
+}
+// Все наши корни — для проверки цепочки в окнах на Linux (см. trustOrganizationCaInWindows).
+let trustAnchorsPem = [];
+
+// Окна на Linux: Chromium там смотрит в свою базу NSS, а не в системное хранилище, и корень
+// организации не видит. Цепочку, отвергнутую ТОЛЬКО из-за неизвестного корня, досматриваем сами
+// (linux-trust.js): сходится к нашему корню, имя и сроки годны — принимаем. Любую другую ошибку
+// решает Chromium. На Windows окна и так берут хранилище Windows — там ничего не меняем.
+function trustOrganizationCaInWindows() {
+  if (process.platform !== 'linux') return;
+  session.defaultSession.setCertificateVerifyProc((req, callback) => {
+    if (req.errorCode === 0) return callback(0);
+    if (req.verificationResult === 'net::ERR_CERT_AUTHORITY_INVALID'
+      && isChainTrusted(chainFromElectron(req.certificate), req.hostname, trustAnchorsPem)) {
+      return callback(0);
+    }
+    if (req.verificationResult !== 'net::OK') {
+      logLocal('window_cert_rejected', { host: req.hostname, result: req.verificationResult }, 'WARN');
+    }
+    callback(-3); // решение Chromium как есть
+  });
 }
 
 function trustOrganizationCa() {
@@ -143,7 +175,8 @@ function trustOrganizationCa() {
 // Иконка окна/панели задач — в собранном .exe она и так встроена (см. build.win.icon в
 // package.json), но при разработке через `npm start` (без сборки) без этого показывался бы
 // стандартный логотип Electron вместо своего.
-const APP_ICON_PATH = path.join(__dirname, 'build', 'icon.ico');
+// На Linux .ico не читается — там PNG (попадает в сборку через build-config/linux.js).
+const APP_ICON_PATH = path.join(__dirname, 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
 
 // Какой сборкой пользуется человек — под Windows 7/8.1 или под Windows 10+. Метку проставляет
 // electron-builder на этапе сборки (extraMetadata в build-config/win7.js и win10.js), поэтому в
@@ -181,14 +214,22 @@ app.on('web-contents-created', (event, contents) => {
 // true — права есть, false — нет, null — узнать не удалось (тогда ведём себя как раньше).
 // whoami — полным путём: по одному имени может найтись чужой (например, из набора Git).
 const SYSTEM32 = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
-const IS_ADMIN = detectCanElevate(process.platform, () => require('child_process').execFileSync(
+// На Linux сам клиент обновление не ставит никогда (пакет ставит root — служба iskra-update, см.
+// linux/ в сборке): права текущего пользователя для этого не важны, считаем как «прав нет».
+const IS_ADMIN = process.platform === 'linux' ? false : detectCanElevate(process.platform, () => require('child_process').execFileSync(
   path.join(SYSTEM32, 'whoami.exe'), ['/groups', '/fo', 'csv', '/nh'], { timeout: 10000, windowsHide: true, encoding: 'latin1' }));
 
 // Без прав администратора обновление ставит задание планировщика от имени системы — его заводит
 // установщик (updater/register-tasks.ps1, что оно делает — в updater.js). Есть ли оно на этом ПК,
 // спрашиваем только тогда, когда прав нет: администратору оно не нужно.
 const UPDATE_TASK = 'Iskra\\Update';
+// Linux: служба systemd iskra-update от root (пакет, linux/). Запустить её сейчас клиент без прав
+// может одним способом — записать метку в /run/iskra/update-request (его отслеживает iskra-update.path).
+const LINUX_UPDATE_REQUEST = '/run/iskra/update-request';
 function systemUpdaterInstalled() {
+  if (process.platform === 'linux') {
+    try { fs.accessSync(LINUX_UPDATE_REQUEST, fs.constants.W_OK); return true; } catch { return false; }
+  }
   try {
     require('child_process').execFileSync(path.join(SYSTEM32, 'schtasks.exe'), ['/Query', '/TN', UPDATE_TASK],
       { timeout: 10000, windowsHide: true, stdio: 'ignore' });
@@ -203,6 +244,10 @@ const CAN_ELEVATE = canUpdateOnCommand(IS_ADMIN, UPDATE_PLAN === 'task');
 // новую и само откроет «Искру» обратно; если версия уже свежая — ничего не произойдёт.
 function runSystemUpdater() {
   return new Promise((resolve) => {
+    if (process.platform === 'linux') {
+      fs.writeFile(LINUX_UPDATE_REQUEST, `${Date.now()}\n`, (err) => resolve(!err));
+      return;
+    }
     require('child_process').execFile(path.join(SYSTEM32, 'schtasks.exe'), ['/Run', '/TN', UPDATE_TASK],
       { timeout: 20000, windowsHide: true }, (err) => resolve(!err));
   });
@@ -394,8 +439,30 @@ let settings = loadSettings();
 // уведомлением или окном чата. Ярлык человек запускает без ключа — и окно открывается.
 const LAUNCHED_AUTOMATICALLY = process.argv.includes('--hidden');
 
+// Linux (Fly и любой рабочий стол по XDG): автозагрузка — файл .desktop в ~/.config/autostart.
+// setLoginItemSettings Electron на Linux не поддерживает. Путь — от XDG_CONFIG_HOME, как у всех.
+function applyLinuxAutoStart() {
+  const dir = path.join(process.env.XDG_CONFIG_HOME || path.join(require('os').homedir(), '.config'), 'autostart');
+  const file = path.join(dir, 'ru.lipetskstat.iskra.desktop');
+  try {
+    if (!settings.autoStart) { fs.rmSync(file, { force: true }); return; }
+    const text = ['[Desktop Entry]', 'Type=Application', 'Name=Искра', 'Comment=Мессенджер Липецкстата',
+      `Exec="${process.execPath}" --hidden`, 'Icon=iskra', // значок пакет кладёт в /usr/share/icons/hicolor под именем программы
+      'Terminal=false', 'X-GNOME-Autostart-enabled=true', ''].join('\n');
+    let old = null;
+    try { old = fs.readFileSync(file, 'utf8'); } catch { /* ещё нет */ }
+    if (old === text) return;
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(file, text);
+  } catch (err) {
+    logLocal('autostart_failed', { message: String((err && err.message) || err) });
+  }
+}
+
 function applyAutoStart() {
-  if (process.platform !== 'win32' || !app.isPackaged) return;
+  if (!app.isPackaged) return;
+  if (process.platform === 'linux') { applyLinuxAutoStart(); return; }
+  if (process.platform !== 'win32') return;
   try {
     app.setLoginItemSettings({ openAtLogin: !!settings.autoStart, path: process.execPath, args: ['--hidden'] });
   } catch (err) {
@@ -1199,7 +1266,9 @@ ipcMain.on('force-update', () => forceUpdateNow());
 // сервер может только он, токен есть лишь у него.
 // «Журнал» из панели: журнал клиента и — следом — хвост журнала задания обновления
 // (C:\ProgramData\Iskra\updater.log): иначе, чтобы понять, почему не обновилось, приходилось идти на машину.
-const UPDATER_LOG_PATH = path.join(process.env.ProgramData || 'C:\\ProgramData', 'Iskra', 'updater.log');
+const UPDATER_LOG_PATH = process.platform === 'linux'
+  ? '/var/log/iskra/updater.log' // пишет служба iskra-update (linux/iskra-update.sh)
+  : path.join(process.env.ProgramData || 'C:\\ProgramData', 'Iskra', 'updater.log');
 ipcMain.handle('read-local-log', () => {
   let text;
   try { text = fs.readFileSync(LOG_PATH, 'utf8'); }
@@ -1694,6 +1763,7 @@ if (process.platform === 'win32') app.setAppUserModelId('ru.lipetskstat.iskra');
 
 app.whenReady().then(() => {
   if (!gotInstanceLock) return; // вторая копия уже выходит — окон и трея не создаём
+  trustOrganizationCaInWindows(); // до первого окна: иначе вход на Linux упрётся в сертификат
   createRoster();
   createTray();
   startIdleWatch();

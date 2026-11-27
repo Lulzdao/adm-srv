@@ -89,6 +89,9 @@ module.exports = {
     'tray-icon.js',
     // Разбор журнала задания обновления для панели «Клиенты» (require из main.js) — то же самое.
     'updater-status.js',
+    // Доверие окон к серверу на Linux (require из main.js на ВСЕХ системах — без файла сборка
+    // Windows тоже не запустится).
+    'linux-trust.js',
     'renderer/**/*',
     'tray-icon.ico',
     'tray-icon-fallback.png', // запасной вариант, если .ico не декодируется — см. createTray в main.js

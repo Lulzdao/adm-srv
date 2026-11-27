@@ -1,0 +1,12 @@
+[Unit]
+Description=Iskra: update check on request from the client (command from the admin panel)
+
+[Path]
+# Файл создаёт tmpfiles (iskra.conf) с правом записи для всех: клиент сотрудника без прав пишет в него
+# метку — и служба проверяет обновление сейчас. Больше ничего через него сделать нельзя (как запуск
+# задания Iskra\Update пользователем в Windows).
+PathModified=/run/iskra/update-request
+Unit=iskra-update.service
+
+[Install]
+WantedBy=paths.target
