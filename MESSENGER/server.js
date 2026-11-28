@@ -1684,14 +1684,14 @@ const ADMIN_WEB_HOSTNAME = 'Веб-панель администратора';
 // строка "version: 1.0.1" в этом файле всегда первая и всегда такого вида.
 function publishedVersion(track) {
   try {
-    const text = fs.readFileSync(path.join(updatesDir, track, 'latest.yml'), 'utf8');
+    const text = fs.readFileSync(path.join(updatesDir, track, track === 'linux' ? 'latest-linux.yml' : 'latest.yml'), 'utf8');
     const m = text.match(/^version:\s*(\S+)/m);
     const f = text.match(/^path:\s*(\S+)/m);
     return m ? { version: m[1], file: f ? f[1] : null } : null;
   } catch { return null; }
 }
 app.get('/api/admin/update-published', auth, requireCapability('can_admin'), (req, res) => {
-  res.json({ win7: publishedVersion('win7'), win10: publishedVersion('win10') });
+  res.json({ win7: publishedVersion('win7'), win10: publishedVersion('win10'), linux: publishedVersion('linux') });
 });
 
 // Кто сейчас на связи и с какой версией. Один человек может сидеть с нескольких компьютеров и
@@ -1941,6 +1941,11 @@ const lastIdleSince = new Map(); // userId -> с какого момента ч�
 // ПК в подсказке и может подключиться (просьба пользователя 2026-10-22). В базе — в presence_state.hosts
 // строки со статусом offline (раньше там был пустой список), поэтому переживает перезапуск службы.
 const lastHosts = new Map(); // userId -> [имя ПК, ...]
+// Имена ПК, с которых подключался клиент сборки linux (Astra): удалённый доступ к ним — x11vnc с общим
+// паролем, без плагина шифрования UltraVNC, и администратору это нужно знать до подключения (см.
+// linuxHosts в presenceSnapshot, connectToPc в roster.js клиента). Только в памяти: после перезапуска
+// сервера ПК снова попадёт сюда, как только его клиент подключится.
+const linuxHostNames = new Set();
 function clientHostsOf(hosts) {
   return [...hosts].filter((h) => h && h !== ADMIN_WEB_HOSTNAME && h !== 'неизвестный ПК');
 }
@@ -2090,6 +2095,9 @@ function presenceSnapshot() {
     // лишние рассылки изменений (см. broadcastPresence). hosts у них остаётся пустым — по нему клиент
     // решает, можно ли писать человеку.
     if (state === 'offline' && lastHosts.has(uid)) result[uid].lastHosts = lastHosts.get(uid);
+    // ПК на Astra Linux среди его ПК — поле только когда такие есть (иначе лишние рассылки изменений).
+    const linux = [...(entry ? entry.hosts : (lastHosts.get(uid) || []))].filter((h) => linuxHostNames.has(h));
+    if (linux.length) result[uid].linuxHosts = linux;
   }
   return result;
 }
@@ -2183,6 +2191,7 @@ wss.on('connection', (ws, req) => {
   // «отошёл» с тем же моментом, пока клиент не прислал свой статус. Иначе после переподключения он
   // на долю секунды становился «в сети», и отсчёт «отошёл с» начинался заново.
   const idleSince = lastIdleSince.get(user.id) || null;
+  if (buildTrack === 'linux' && hostname) linuxHostNames.add(hostname);
   connMeta.set(ws, { userId: user.id, name: user.display_name, hostname, appVersion, buildTrack, canElevate, presenceMode, state: idleSince ? 'idle' : 'active', lastSeen: Date.now(), lastPong: Date.now(), idleSince });
   // Ответ на служебный ping (см. «Не дать промежуточному оборудованию…» ниже) — признак, что клиент жив.
   ws.on('pong', () => { const m = connMeta.get(ws); if (m) m.lastPong = Date.now(); });

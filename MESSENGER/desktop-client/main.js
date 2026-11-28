@@ -12,7 +12,7 @@ const { ROOT_STORE_COMMAND, pemsFromStoreOutput } = require('./root-store');
 const { isChainTrusted, chainFromElectron, splitPemBundle } = require('./linux-trust');
 const { parseMachinePolicy } = require('./policy');
 const { detectCanElevate, updatePlan, canUpdateOnCommand } = require('./elevation');
-const { isRemoteHost, viewerArgs, viewerCandidates, launchViewer, defaultVncUser, credentialArgs, parsePing } = require('./remote');
+const { isRemoteHost, viewerArgs, linuxViewerArgs, viewerCandidates, launchViewer, defaultVncUser, credentialArgs, parsePing } = require('./remote');
 const { cascadePosition, centerIn } = require('./window-place');
 const { SERVER_URL, VNC_VIEWER_PATHS, VNC_PORT, VNC_VIEWER_ARGS } = require('./config');
 const { autoUpdater } = require('electron-updater');
@@ -1361,12 +1361,15 @@ ipcMain.on('send-file-to', (event, payload) => { handleSendFile(payload); });
 // учётки «Искры» и закрытии программы забывается. Политика vncAutoLogin: false — как раньше, окно
 // входа показывает сам просмотрщик.
 let savedVncLogin = null; // { user, password }
+// ПК на Astra Linux: общий пароль VNC (x11vnc, linux/iskra-vnc.sh) — свой, не учётка Windows; хранится
+// так же — только в памяти и только по «Помнить до выхода».
+let savedLinuxVncPassword = null;
 ipcMain.handle('remote-login-info', (event) => {
   if (BrowserWindow.fromWebContents(event.sender) !== rosterWin) return { disabled: true };
   if (machinePolicy.vncAutoLogin === false) return { disabled: true };
-  return { user: (savedVncLogin && savedVncLogin.user) || defaultVncUser(process.env), saved: !!savedVncLogin };
+  return { user: (savedVncLogin && savedVncLogin.user) || defaultVncUser(process.env), saved: !!savedVncLogin, linuxSaved: !!savedLinuxVncPassword };
 });
-ipcMain.on('remote-forget-login', () => { savedVncLogin = null; });
+ipcMain.on('remote-forget-login', () => { savedVncLogin = null; savedLinuxVncPassword = null; });
 
 // Доступен ли ПК — для окна подключения (просьба пользователя 2026-10-22): идёт ли пинг и отвечает ли
 // порт UltraVNC. Нужно оба: брандмауэр Windows часто режет пинг, и тогда «не отвечает на пинг» при
@@ -1400,7 +1403,17 @@ ipcMain.handle('remote-connect', async (event, host, login) => {
   const bundledViewer = path.join(process.resourcesPath, 'uvnc', 'vncviewer.exe');
   const candidates = viewerCandidates(machinePolicy.vncViewerPath, [bundledViewer, ...VNC_VIEWER_PATHS]);
   let args;
-  try {
+  // ПК на Astra Linux (login.linux — так его пометил сервер, см. linuxHosts в presenceSnapshot): x11vnc
+  // с общим паролем VNC, без плагина шифрования и без учётки Windows.
+  if (login && login.linux) {
+    if (!isRemoteHost(host)) return { ok: false, error: 'Имя этого компьютера не похоже на имя ПК — подключение не запущено.' };
+    const password = login.useSaved ? savedLinuxVncPassword : login.password;
+    if (!password) return { ok: false, error: 'Пароль не запомнен — введите его.' };
+    try { args = linuxViewerArgs(host, machinePolicy.vncPort || VNC_PORT, password); } catch {
+      return { ok: false, error: 'Пароль не подходит: без кавычек и спецсимволов.' };
+    }
+    if (!login.useSaved) savedLinuxVncPassword = login.remember ? password : null;
+  } else try {
     args = viewerArgs(host, machinePolicy.vncPort || VNC_PORT, machinePolicy.vncViewerArgs || VNC_VIEWER_ARGS);
   } catch {
     logLocal('remote_connect_bad_host', { host: String(host).slice(0, 100) }, 'WARN');
@@ -1408,7 +1421,7 @@ ipcMain.handle('remote-connect', async (event, host, login) => {
   }
   // Логин и пароль: введённые сейчас или запомненные. В журналы пароль не попадает — пишется только
   // имя ПК и путь просмотрщика.
-  if (login && machinePolicy.vncAutoLogin !== false) {
+  if (login && !login.linux && machinePolicy.vncAutoLogin !== false) {
     const cred = login.useSaved ? savedVncLogin : { user: login.user, password: login.password };
     if (!cred) return { ok: false, error: 'Пароль не запомнен — введите его.' };
     try { args = args.concat(credentialArgs(cred.user, cred.password)); } catch (err) {
@@ -1610,7 +1623,7 @@ ipcMain.on('set-settings', (event, partial) => {
 
 // Выход из аккаунта: чистим localStorage ростера, закрываем все окна кроме него, возвращаем на экран входа
 ipcMain.on('logout', () => {
-  savedVncLogin = null; // запомненный пароль подключения к ПК — не для того, кто войдёт следующим
+  savedVncLogin = null; savedLinuxVncPassword = null; // запомненный пароль подключения к ПК — не для того, кто войдёт следующим
   for (const win of namedWins.values()) { if (!win.isDestroyed()) win.close(); }
   if (rosterWin && !rosterWin.isDestroyed()) {
     rosterWin.webContents.executeJavaScript('localStorage.clear(); location.reload();');

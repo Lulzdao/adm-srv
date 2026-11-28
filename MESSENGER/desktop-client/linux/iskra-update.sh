@@ -64,7 +64,15 @@ for pid in $(pgrep -x iskra 2>/dev/null); do
   [ "$user" = root ] && continue
   env_file="$relaunch/$n"
   echo "USER_NAME=$user" > "$env_file"
-  tr '\0' '\n' < /proc/$pid/environ 2>/dev/null | grep -E '^(DISPLAY|XAUTHORITY|DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR|HOME|LANG|XDG_SESSION_TYPE|XDG_CURRENT_DESKTOP)=' >> "$env_file"
+  if ! tr '\0' '\n' < /proc/$pid/environ 2>/dev/null | grep -E '^(DISPLAY|XAUTHORITY|DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR|HOME|LANG|XDG_SESSION_TYPE|XDG_CURRENT_DESKTOP)=' >> "$env_file"; then
+    # Окружение процесса не прочиталось (строгий запрет ptrace) — берём из сеанса logind: экран,
+    # ~/.Xauthority, шина пользователя.
+    uid=$(id -u "$user"); home=$(getent passwd "$user" | cut -d: -f6)
+    sess=$(loginctl list-sessions --no-legend 2>/dev/null | awk -v u="$user" '$3==u{print $1}' | head -1)
+    disp=$(loginctl show-session "$sess" -p Display --value 2>/dev/null)
+    { echo "DISPLAY=${disp:-:0}"; echo "XAUTHORITY=$home/.Xauthority"; echo "HOME=$home"
+      echo "XDG_RUNTIME_DIR=/run/user/$uid"; echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus"; } >> "$env_file"
+  fi
   kill -TERM "$pid" 2>/dev/null
   n=$((n + 1))
 done

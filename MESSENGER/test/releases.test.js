@@ -227,3 +227,24 @@ test('собранное на сервере с испорченным уста�
   assert.match(r.json.error, /Размер установщика/);
   assert.match((await get('/updates/win10/latest.yml')).text, /version: 7\.0\.0/, 'текущая осталась прежней');
 });
+
+test('сборка linux (Astra): пакет .deb без карты блоков, текущая версия — latest-linux.yml', async () => {
+  const version = '1.1.40';
+  const bytes = crypto.randomBytes(4096);
+  const name = `iskra-desktop_${version}_amd64.deb`;
+  const sha512 = crypto.createHash('sha512').update(bytes).digest('base64');
+  const yml = `version: ${version}\nfiles:\n  - url: ${name}\n    sha512: ${sha512}\n    size: ${bytes.length}\npath: ${name}\nsha512: ${sha512}\nreleaseDate: '2026-11-28T00:00:00.000Z'\n`;
+
+  assert.equal((await put('linux', 'iskra-setup-win10-1.1.40.exe', bytes)).status, 400, 'установщик Windows в сборку linux не берётся');
+  assert.equal((await put('win10', name, bytes)).status, 400, 'и .deb в сборку Windows — тоже');
+  assert.equal((await put('linux', name, bytes)).status, 200);
+  const ok = await request(srv.url, 'POST', '/api/admin/releases/linux/publish', { token: admin.token, body: { yml, password: ADMIN.password } });
+  assert.equal(ok.status, 200, ok.text);
+  assert.equal(ok.json.current.version, version);
+  assert.match((await get('/updates/linux/latest-linux.yml')).text, /^version: 1\.1\.40/);
+  assert.equal((await get('/updates/linux/latest.yml')).status, 404, 'latest.yml (Windows) для linux не пишется');
+  const deb = await fetch(`${srv.url}/updates/linux/${name}`);
+  assert.ok(Buffer.from(await deb.arrayBuffer()).equals(bytes));
+  const pub = await request(srv.url, 'GET', '/api/admin/update-published', { token: admin.token });
+  assert.equal(pub.json.linux.version, version, 'панель «Клиенты» видит выложенную версию Linux');
+});

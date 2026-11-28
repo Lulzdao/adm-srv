@@ -40,7 +40,9 @@ const crypto = require('crypto');
 //   - всё пишется в журнал сервера с тем, кто это сделал.
 // ============================================================================
 
-const TRACKS = ['win7', 'win10'];
+// linux — Astra Linux 1.7/1.8 (пакет .deb, см. build-config/linux.js клиента): у electron-builder для
+// неё описание версии — latest-linux.yml, а карты блоков (.blockmap) нет вовсе.
+const TRACKS = ['win7', 'win10', 'linux'];
 const MAX_INSTALLER_BYTES = 600 * 1024 * 1024;
 const MAX_BLOCKMAP_BYTES = 5 * 1024 * 1024;
 const STAGING_TTL_MS = 24 * 60 * 60 * 1000;
@@ -48,11 +50,17 @@ const STAGING_TTL_MS = 24 * 60 * 60 * 1000;
 const READY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const VERSION_RE = /^\d+\.\d+\.\d+$/;
 
-const exeName = (track, version) => `iskra-setup-${track}-${version}.exe`;
+const exeName = (track, version) => (track === 'linux' ? `iskra-desktop_${version}_amd64.deb` : `iskra-setup-${track}-${version}.exe`);
 const parseExeName = (name) => {
-  const m = /^iskra-setup-(win7|win10)-(\d+\.\d+\.\d+)\.exe(\.blockmap)?$/.exec(String(name || ''));
+  const s = String(name || '');
+  const d = /^iskra-desktop_(\d+\.\d+\.\d+)_amd64\.deb$/.exec(s);
+  if (d) return { track: 'linux', version: d[1], blockmap: false };
+  const m = /^iskra-setup-(win7|win10)-(\d+\.\d+\.\d+)\.exe(\.blockmap)?$/.exec(s);
   return m ? { track: m[1], version: m[2], blockmap: Boolean(m[3]) } : null;
 };
+// Что клиенты читают как текущую версию и нужна ли карта блоков — у Linux своё (см. TRACKS).
+const latestName = (track) => (track === 'linux' ? 'latest-linux.yml' : 'latest.yml');
+const needsBlockmap = (track) => track !== 'linux';
 
 /** -1 / 0 / 1 — сравнение версий вида 1.2.3. */
 function compareVersions(a, b) {
@@ -86,7 +94,7 @@ function createReleases({ updatesDir, logServer }) {
 
   const readYml = (file) => { try { return parseLatestYml(fs.readFileSync(file, 'utf8')); } catch { return null; } };
   const currentOf = (track) => {
-    const y = readYml(path.join(trackDir(track), 'latest.yml'));
+    const y = readYml(path.join(trackDir(track), latestName(track)));
     return y && y.version ? y : null;
   };
 
@@ -95,7 +103,7 @@ function createReleases({ updatesDir, logServer }) {
     const cur = currentOf(track);
     if (!cur || !VERSION_RE.test(cur.version)) return;
     const copy = path.join(trackDir(track), `latest-${cur.version}.yml`);
-    if (!fs.existsSync(copy)) { try { fs.copyFileSync(path.join(trackDir(track), 'latest.yml'), copy); } catch { /* только чтение — не беда */ } }
+    if (!fs.existsSync(copy)) { try { fs.copyFileSync(path.join(trackDir(track), latestName(track)), copy); } catch { /* только чтение — не беда */ } }
   }
 
   function sweepStaging() {
@@ -131,7 +139,7 @@ function createReleases({ updatesDir, logServer }) {
       if (fs.existsSync(path.join(trackDir(track), y.path))) continue; // уже выложена
       if (cur && VERSION_RE.test(cur.version) && compareVersions(y.version, cur.version) <= 0) continue;
       const exe = path.join(stagingDir(track), y.path);
-      if (!fs.existsSync(exe) || !fs.existsSync(`${exe}.blockmap`)) continue;
+      if (!fs.existsSync(exe) || (needsBlockmap(track) && !fs.existsSync(`${exe}.blockmap`))) continue;
       const st = fs.statSync(exe);
       out.push({ version: y.version, size: st.size, built: st.mtime.toISOString() });
     }
@@ -188,7 +196,7 @@ function createReleases({ updatesDir, logServer }) {
     const stagedExe = path.join(stagingDir(track), y.path);
     const stagedMap = `${stagedExe}.blockmap`;
     if (!fs.existsSync(stagedExe)) return fail(400, `Сначала загрузите установщик ${y.path}`);
-    if (!fs.existsSync(stagedMap)) {
+    if (needsBlockmap(track) && !fs.existsSync(stagedMap)) {
       return fail(400, `Нужен и файл ${y.path}.blockmap: без него каждый клиент скачает установщик целиком вместо изменившихся кусков`);
     }
     const size = fs.statSync(stagedExe).size;
@@ -203,13 +211,13 @@ function createReleases({ updatesDir, logServer }) {
       fs.mkdirSync(trackDir(track), { recursive: true });
       rememberCurrent(track);
       fs.renameSync(stagedExe, path.join(trackDir(track), y.path));
-      fs.renameSync(stagedMap, path.join(trackDir(track), `${y.path}.blockmap`));
+      if (needsBlockmap(track)) fs.renameSync(stagedMap, path.join(trackDir(track), `${y.path}.blockmap`));
       fs.writeFileSync(path.join(trackDir(track), `latest-${y.version}.yml`), ymlText);
       // latest.yml — последним и через переименование: клиент не увидит ни полфайла, ни версию
       // без установщика.
-      const tmp = path.join(trackDir(track), `latest.yml.${crypto.randomBytes(4).toString('hex')}.tmp`);
+      const tmp = path.join(trackDir(track), `${latestName(track)}.${crypto.randomBytes(4).toString('hex')}.tmp`);
       fs.writeFileSync(tmp, ymlText);
-      fs.renameSync(tmp, path.join(trackDir(track), 'latest.yml'));
+      fs.renameSync(tmp, path.join(trackDir(track), latestName(track)));
     } catch (err) {
       logServer('ERROR', 'release_publish_failed', { adminId: req.user.id, track, version: y.version, message: err.message });
       return fail(500, `Не удалось выложить: ${err.message}`);
@@ -224,7 +232,7 @@ function createReleases({ updatesDir, logServer }) {
     const admin = [auth, requireCapability('can_admin')];
     const trackOf = (req, res) => {
       if (TRACKS.includes(req.params.track)) return req.params.track;
-      res.status(400).json({ error: 'Сборка — win7 или win10' });
+      res.status(400).json({ error: 'Сборка — win7, win10 или linux' });
       return null;
     };
 
@@ -246,7 +254,7 @@ function createReleases({ updatesDir, logServer }) {
     app.put('/api/admin/releases/:track/upload', ...admin, (req, res) => {
       const track = trackOf(req, res); if (!track) return;
       const parsed = parseExeName(req.query.name);
-      if (!parsed) return res.status(400).json({ error: 'Имя файла должно быть вида iskra-setup-win10-1.2.3.exe (или .exe.blockmap) — как его назвал сборщик' });
+      if (!parsed) return res.status(400).json({ error: 'Имя файла должно быть вида iskra-setup-win10-1.2.3.exe (или .exe.blockmap), для Linux — iskra-desktop_1.2.3_amd64.deb — как его назвал сборщик' });
       if (parsed.track !== track) {
         return res.status(400).json({ error: `Это файл сборки ${parsed.track}, а загружается в ${track}. Сборки нельзя путать: чужая у клиентов не запустится` });
       }
@@ -326,9 +334,9 @@ function createReleases({ updatesDir, logServer }) {
       if (await sha512File(exe) !== y.sha512) return res.status(409).json({ error: `Установщик версии ${version} на диске не совпадает со своей контрольной суммой — выкладывать его нельзя` });
       const cur = currentOf(track);
       rememberCurrent(track);
-      const tmp = path.join(trackDir(track), `latest.yml.${crypto.randomBytes(4).toString('hex')}.tmp`);
+      const tmp = path.join(trackDir(track), `${latestName(track)}.${crypto.randomBytes(4).toString('hex')}.tmp`);
       fs.copyFileSync(copy, tmp);
-      fs.renameSync(tmp, path.join(trackDir(track), 'latest.yml'));
+      fs.renameSync(tmp, path.join(trackDir(track), latestName(track)));
       logServer('INFO', 'release_current_changed', { adminId: req.user.id, admin: req.user.username, track, version, previous: cur ? cur.version : null, ip: req.ip });
       res.json({ ok: true, ...describe(track) });
     });

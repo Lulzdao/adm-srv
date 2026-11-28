@@ -46,14 +46,18 @@ install -d -m 0755 -o root -g root /etc/iskra
 # служб не должны зависеть от того, как пакет разложен внутри /opt.
 L="$APP_DIR/resources/linux"
 if [ -d /run/systemd/system ] && [ -d "$L/systemd" ]; then
-    chmod 0755 "$L/iskra-update.sh" || true
-    for u in iskra-update.service iskra-update.timer iskra-update.path; do
+    chmod 0755 "$L/iskra-update.sh" "$L/iskra-vnc.sh" "$L/vnc-accept.sh" "$L/vnc-notify.sh" || true
+    for u in iskra-update.service iskra-update.timer iskra-update.path iskra-vnc.service; do
         install -m 0644 "$L/systemd/$u" "/lib/systemd/system/$u"
     done
     install -m 0644 "$L/systemd/iskra.conf" /usr/lib/tmpfiles.d/iskra.conf
     systemd-tmpfiles --create /usr/lib/tmpfiles.d/iskra.conf >/dev/null 2>&1 || true
     systemctl daemon-reload >/dev/null 2>&1 || true
     systemctl enable --now iskra-update.timer iskra-update.path >/dev/null 2>&1 || true
+    # Удалённый доступ для техподдержки (x11vnc, см. iskra-vnc.sh). Без /etc/iskra/vnc-password служба
+    # ждёт и никого не пускает. При обновлении — перезапуск: могли поменяться сценарии.
+    systemctl enable iskra-vnc.service >/dev/null 2>&1 || true
+    systemctl restart iskra-vnc.service >/dev/null 2>&1 || true
 fi
 
 exit 0

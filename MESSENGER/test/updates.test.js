@@ -75,6 +75,7 @@ test('опубликованные версии видит только адми
   assert.deepEqual(r.json, {
     win7: { version: '1.2.3', file: 'Iskra-win7-1.2.3.exe' },
     win10: { version: '2.0.0', file: 'Iskra-win10-2.0.0.exe' },
+    linux: null, // сборка для Astra ещё не опубликована
   });
   assert.equal((await request(srv.url, 'GET', '/api/admin/update-published', { token: сотрудник.token })).status, 403);
 });

@@ -1175,13 +1175,13 @@ async function loadPublishedVersions() {
              : `<div style="font-size:14px; color:var(--warn)">не выложено</div>`)
         + `</div>`;
     };
-    box.innerHTML = cell('win7', 'Windows 7 / 8.1') + cell('win10', 'Windows 10+');
+    box.innerHTML = cell('win7', 'Windows 7 / 8.1') + cell('win10', 'Windows 10+') + cell('linux', 'Astra Linux');
   } catch (e) { box.innerHTML = `<span style="color:var(--danger)">${escapeHtml(e.message)}</span>`; }
   await loadReleases();
 }
 
 // ---------- Версии клиента: список, скачивание, откат, удаление, выкладка (lib/releases.js) ----------
-const TRACK_LABEL = { win7: 'Windows 7 / 8.1', win10: 'Windows 10+' };
+const TRACK_LABEL = { win7: 'Windows 7 / 8.1', win10: 'Windows 10+', linux: 'Astra Linux' };
 
 // Версий со временем набирается много, а смотрят обычно на текущую. Поэтому у каждой сборки видна
 // строка текущей версии, а остальные свёрнуты под кнопкой «Показать прежние версии». Если текущей у
@@ -1197,7 +1197,7 @@ function renderReleases(data) {
   lastReleasesData = data;
   const rows = [];
   let hiddenCount = 0;
-  for (const track of ['win10', 'win7']) {
+  for (const track of ['win10', 'win7', 'linux']) {
     const versions = (data[track] && data[track].versions) || [];
     const hasCurrent = versions.some((x) => x.current);
     for (const v of versions) {
@@ -1206,7 +1206,7 @@ function renderReleases(data) {
       const badge = v.current
         ? ' <span style="color:var(--online, #2e7d32); font-weight:600;">текущая</span>'
         : '';
-      const noMap = v.hasBlockmap ? '' : ' <span style="color:var(--warn)" title="Нет файла .blockmap: с этой версии клиенты скачают следующую целиком">без карты блоков</span>';
+      const noMap = v.hasBlockmap || track === 'linux' ? '' : ' <span style="color:var(--warn)" title="Нет файла .blockmap: с этой версии клиенты скачают следующую целиком">без карты блоков</span>';
       rows.push(`<tr${old ? ` class="release-old${releasesExpanded ? '' : ' collapsed'}"` : ''}>
         <td style="color:var(--muted)">${TRACK_LABEL[track]}</td>
         <td><b>${escapeHtml(v.version)}</b>${badge}${noMap}</td>
@@ -1236,7 +1236,7 @@ function renderReadyRelease(data) {
   const box = document.getElementById('releaseReady');
   if (!box) return;
   const byVersion = new Map();
-  for (const track of ['win10', 'win7']) {
+  for (const track of ['win10', 'win7', 'linux']) {
     for (const r of (data[track] && data[track].ready) || []) {
       if (!byVersion.has(r.version)) byVersion.set(r.version, []);
       byVersion.get(r.version).push({ track, ...r });
@@ -1334,13 +1334,18 @@ async function planRelease() {
   for (const f of files.filter((x) => /\.ya?ml$/i.test(x.name))) {
     const yml = await f.text();
     const p = (/^path:\s*'?([^'\r\n]+)'?\s*$/m.exec(yml) || [])[1];
-    const m = /^iskra-setup-(win7|win10)-(\d+\.\d+\.\d+)\.exe$/.exec(p || '');
+    // Windows: iskra-setup-<сборка>-<версия>.exe + карта блоков; Astra Linux: iskra-desktop_<версия>_amd64.deb
+    // (карты блоков у .deb нет).
+    const mw = /^iskra-setup-(win7|win10)-(\d+\.\d+\.\d+)\.exe$/.exec(p || '');
+    const ml = /^iskra-desktop_(\d+\.\d+\.\d+)_amd64\.deb$/.exec(p || '');
+    const m = mw || (ml && [ml[0], 'linux', ml[1]]);
     if (!m) { notes.push(`<div style="color:var(--danger)">${escapeHtml(f.name)}: это не latest.yml сборки клиента</div>`); continue; }
-    const exe = byName.get(p); const map = byName.get(p + '.blockmap');
-    const ok = exe && map;
+    const isLinux = m[1] === 'linux';
+    const exe = byName.get(p); const map = isLinux ? null : byName.get(p + '.blockmap');
+    const ok = exe && (map || isLinux);
     notes.push(`<div>${TRACK_LABEL[m[1]]}, версия <b>${m[2]}</b>: `
-      + `установщик ${exe ? '✓ ' + fmtSize(exe.size) : '<span style="color:var(--danger)">не выбран (' + escapeHtml(p) + ')</span>'}, `
-      + `карта блоков ${map ? '✓' : '<span style="color:var(--danger)">не выбрана</span>'}</div>`);
+      + `установщик ${exe ? '✓ ' + fmtSize(exe.size) : '<span style="color:var(--danger)">не выбран (' + escapeHtml(p) + ')</span>'}`
+      + (isLinux ? '</div>' : `, карта блоков ${map ? '✓' : '<span style="color:var(--danger)">не выбрана</span>'}</div>`));
     if (ok) releasePlan.push({ track: m[1], version: m[2], yml, exe, map });
   }
   if (!files.length) notes.length = 0;
@@ -1382,8 +1387,10 @@ async function publishRelease() {
     for (const r of releasePlan) {
       const label = `${TRACK_LABEL[r.track]} ${r.version}`;
       await uploadReleaseFile(r.track, r.exe, (p) => { progress.textContent = `${label}: загрузка установщика ${Math.round(p * 100)}%`; });
-      progress.textContent = `${label}: карта блоков…`;
-      await uploadReleaseFile(r.track, r.map, () => {});
+      if (r.map) {
+        progress.textContent = `${label}: карта блоков…`;
+        await uploadReleaseFile(r.track, r.map, () => {});
+      }
       progress.textContent = `${label}: сервер проверяет контрольную сумму…`;
       await api(`api/admin/releases/${r.track}/publish`, { method: 'POST', body: JSON.stringify({ yml: r.yml, password }) });
     }
@@ -1502,7 +1509,7 @@ async function loadClients() {
       const verCell = c.version
         ? `${escapeHtml(c.version)}${outdated ? ` <span style="color:var(--warn)">→ ${escapeHtml(pub)}</span>` : ''}${rightsNote}`
         : '<span style="color:var(--muted)">—</span>';
-      const trackLabel = { win7: 'Windows 7 / 8.1', win10: 'Windows 10+', dev: 'из исходников' }[c.track] || '—';
+      const trackLabel = { win7: 'Windows 7 / 8.1', win10: 'Windows 10+', linux: 'Astra Linux', dev: 'из исходников' }[c.track] || '—';
       const updateOff = !outdated ? ' disabled title="Версия уже актуальна"'
         : noRights ? ' disabled title="Нет прав администратора: установщик не запустится, а приложение закроется"' : '';
       return `<tr>

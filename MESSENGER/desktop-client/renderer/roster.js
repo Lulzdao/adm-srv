@@ -41,7 +41,7 @@ function describeAuthFailure(d) {
   const адрес = d && d.url ? `\nАдрес сервера: ${d.url}` : '';
   switch (d && d.code) {
     case 'ca-missing-in-system':
-      return 'Сервер работает, но Windows на этом компьютере не доверяет его сертификату.\n'
+      return `Сервер работает, но ${desktop.buildTrack === 'linux' ? 'система' : 'Windows'} на этом компьютере не доверяет его сертификату.\n`
         + 'Не установлен корневой сертификат организации — администратору нужно добавить его в «Доверенные корневые центры сертификации».' + адрес;
     case 'cert-expired':
       return 'Срок действия сертификата сервера истёк.\nНужно выпустить новый сертификат — это делается на сервере.' + адрес;
@@ -381,8 +381,23 @@ document.querySelector('#capsHint span').innerHTML = uiIcon('capsLock');
 const BUILD_TRACK_LABEL = {
   win7: 'сборка для Windows 7 и 8.1',
   win10: 'сборка для Windows 10 и новее',
+  linux: 'сборка для Astra Linux',
   dev: 'запуск из исходников',
 };
+// На Linux подписи про Windows — не про эту систему.
+if (desktop.buildTrack === 'linux') {
+  const row = document.getElementById('ppNotifications') && document.getElementById('ppNotifications').closest('.pp-row');
+  const t = row && row.querySelector('.t');
+  if (t) t.textContent = 'Системные уведомления';
+  if (row) row.title = String(row.title || '').replace('уведомления Windows', 'уведомления системы');
+  for (const id of ['ppAutoStart', 'ppStartMinimized']) {
+    const r = document.getElementById(id) && document.getElementById(id).closest('.pp-row');
+    if (!r) continue;
+    const s = r.querySelector('.t');
+    if (s) s.textContent = s.textContent.replace('при входе в Windows', 'при входе в систему');
+    r.title = String(r.title || '').replace(/в Windows/g, 'в систему');
+  }
+}
 desktop.getAppInfo().then(({ version, track, electron }) => {
   const label = BUILD_TRACK_LABEL[track] || track;
   document.getElementById('ppAbout').textContent = `Искра ${version} · ${label} · Electron ${electron}`;
@@ -679,7 +694,14 @@ function applyReachability(row, u, p) {
     // Администратору — подключение к ПК сотрудника через UltraVNC, по пункту на каждый его ПК. Имя
     // в пункте целиком: его сообщает клиент сотрудника, и администратор должен видеть, куда идёт.
     if (me.can_admin) {
+      const linuxHosts = new Set(p.linuxHosts || []);
       for (const host of remoteHostsOf(p.hosts).concat(lastHosts)) {
+        if (linuxHosts.has(host)) {
+          // ПК на Astra Linux: общий пароль VNC вместо учётки Windows (см. connectToLinuxPc)
+          items.push({ label: `Подключиться к ПК: ${host} (Astra Linux)`, icon: 'monitor', onClick: () => connectToLinuxPc(host) });
+          if (vncLinuxSaved) items.push({ label: 'Подключиться с другим паролем…', icon: 'monitor', onClick: () => connectToLinuxPc(host, true) });
+          continue;
+        }
         items.push({ label: `Подключиться к ПК: ${host}`, icon: 'monitor', onClick: () => connectToPc(host) });
         // Пароль запомнен — подключение идёт без вопросов; войти иначе (другой логин, сменился пароль) — отсюда.
         if (vncLoginSaved) items.push({ label: 'Подключиться под другой учёткой…', icon: 'monitor', onClick: () => connectToPc(host, true) });
@@ -700,6 +722,24 @@ function remoteHostsOf(hosts) {
 // вводится здесь — просмотрщик получает оба и подключается без своего окна входа (см. remote-connect
 // в main.js). Пароль хранит главный процесс и только в памяти; сюда он не возвращается.
 let vncLoginSaved = false;
+let vncLinuxSaved = false;
+
+// ПК сотрудника на Astra Linux: там x11vnc с общим паролем VNC (его задаёт администратор в
+// /etc/iskra/vnc-password на ПК, см. linux/iskra-vnc.sh). Учётка Windows не нужна — только пароль.
+// Сотрудник видит окно «Разрешить?», без ответа через 10 с подключение разрешается.
+async function connectToLinuxPc(host, askAgain = false) {
+  let res;
+  if (vncLinuxSaved && !askAgain) {
+    res = await desktop.remoteConnect(host, { linux: true, useSaved: true });
+  } else {
+    const login = await askVncLogin(host, '', { linux: true });
+    if (!login) return;
+    res = await desktop.remoteConnect(host, { linux: true, password: login.password, remember: login.remember });
+    if (res.ok) vncLinuxSaved = login.remember;
+  }
+  if (!res.ok) uiAlert(res.error, 'Подключение к ПК');
+}
+
 async function connectToPc(host, askAgain = false) {
   const info = await desktop.remoteLoginInfo();
   let res;
@@ -747,7 +787,8 @@ function probeHtml(r) {
     + (hint ? `<div style="color:var(--muted); margin-top:2px">${escapeHtml(hint)}</div>` : '');
 }
 
-function askVncLogin(host, user) {
+function askVncLogin(host, user, opts = {}) {
+  const linux = !!opts.linux;
   return new Promise((resolve) => {
     const field = 'width:100%; padding:9px 11px; margin:4px 0 10px; background:var(--panel-2); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:13px; font-family:inherit;';
     const overlay = document.createElement('div');
@@ -757,14 +798,16 @@ function askVncLogin(host, user) {
     box.innerHTML = `
       <div class="ui-modal-title">Подключение к ${escapeHtml(host)}</div>
       <div id="vncProbe" title="Щёлкните, чтобы проверить ещё раз" style="font-size:12.5px; line-height:1.6; margin:-2px 0 10px; padding:7px 10px; background:var(--panel-2); border-radius:8px; cursor:pointer"></div>
-      <div class="ui-modal-msg" style="margin-bottom:10px">Учётная запись Windows для входа в UltraVNC.</div>
-      <label style="font-size:12px; color:var(--muted)">Логин</label>
-      <input id="vncUser" style="${field}" spellcheck="false" autocomplete="off">
+      <div class="ui-modal-msg" style="margin-bottom:10px">${linux
+        ? 'ПК на Astra Linux. Пароль удалённого доступа (общий, из /etc/iskra/vnc-password на ПК). Сотрудник увидит запрос на подключение.'
+        : 'Учётная запись Windows для входа в UltraVNC.'}</div>
+      <div style="${linux ? 'display:none' : ''}"><label style="font-size:12px; color:var(--muted)">Логин</label>
+      <input id="vncUser" style="${field}" spellcheck="false" autocomplete="off"></div>
       <label style="font-size:12px; color:var(--muted)">Пароль</label>
       <input id="vncPass" type="password" style="${field}" autocomplete="off">
       <label style="display:flex; align-items:center; gap:7px; font-size:12.5px; margin:2px 0 10px; cursor:pointer">
         <input id="vncRemember" type="checkbox"> Помнить пароль до выхода из «Искры»</label>
-      <div style="font-size:11.5px; color:var(--muted); margin:0 0 14px">Домен недоступен — войдите локальным администратором этого ПК: ${escapeHtml(host)}\\имя</div>
+      <div style="font-size:11.5px; color:var(--muted); margin:0 0 14px;${linux ? ' display:none' : ''}">Домен недоступен — войдите локальным администратором этого ПК: ${escapeHtml(host)}\\имя</div>
       <div class="ui-modal-actions">
         <button class="ui-btn-ghost" id="vncCancel">Отмена</button>
         <button class="ui-btn-primary" id="vncOk">Подключиться</button>
@@ -781,10 +824,10 @@ function askVncLogin(host, user) {
     const userEl = box.querySelector('#vncUser');
     const passEl = box.querySelector('#vncPass');
     userEl.value = user || '';
-    (userEl.value ? passEl : userEl).focus();
+    (userEl.value || linux ? passEl : userEl).focus();
     const close = (val) => { passEl.value = ''; overlay.remove(); resolve(val); };
     const ok = () => {
-      if (!userEl.value.trim()) { userEl.focus(); return; }
+      if (!linux && !userEl.value.trim()) { userEl.focus(); return; }
       if (!passEl.value) { passEl.focus(); return; }
       close({ user: userEl.value.trim(), password: passEl.value, remember: box.querySelector('#vncRemember').checked });
     };
