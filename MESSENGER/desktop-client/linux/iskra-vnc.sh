@@ -62,6 +62,9 @@ if [ -n "$allow" ]; then
         # уже /24 префиксом не задать — перечисляем адреса
         size=$((1 << (32 - n))); base=$((d & ~(size - 1)))
         for ((i = 0; i < size; i++)); do echo "$a.$b.$c.$((base + i))" >> "$RUN/vnc-allow"; done
+      # ровно /16 и /8 — одним префиксом, а не 256 строками
+      elif [ "$n" -eq 16 ]; then echo "$a.$b." >> "$RUN/vnc-allow"
+      elif [ "$n" -eq 8 ]; then echo "$a." >> "$RUN/vnc-allow"
       elif [ "$n" -ge 16 ]; then
         size=$((1 << (24 - n))); base=$((c & ~(size - 1)))
         for ((i = 0; i < size; i++)); do echo "$a.$b.$((base + i))." >> "$RUN/vnc-allow"; done
