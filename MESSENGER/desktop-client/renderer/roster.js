@@ -644,6 +644,23 @@ function toggleDept(key) {
     section.title = deptSectionTitle(change.collapsed, section.dataset.broadcast === '1');
     animateDeptRows(rows, change.collapsed);
   }
+  refreshDeptPeeks();
+}
+
+// Свёрнутый отдел не прячет тех, от кого есть непрочитанное: они видны под заголовком (.dept-peek
+// сразу после .dept-rows), пока сообщение не прочитано или отдел не развернули. Иначе о
+// сообщении от человека из свёрнутого отдела не узнать, пока сам не наткнёшься.
+function refreshDeptPeeks() {
+  document.querySelectorAll('#list .dept-peek').forEach((peek) => {
+    const key = peek.dataset.dept;
+    const want = Depts.isCollapsed(deptState, key)
+      ? usersCache.filter((u) => u.id !== me.id && departmentKeysOf(u).includes(key) && (unreadDmCounts[u.id] || 0) > 0)
+      : [];
+    const have = [...peek.children].map((r) => r.dataset.uid).join(',');
+    // Пересобираем, только если состав сменился: иначе строка под курсором моргала бы (см. updatePresenceOnly)
+    if (have === want.map((u) => String(u.id)).join(',')) return;
+    peek.replaceChildren(...want.map(makeUserRow));
+  });
 }
 function deptSectionTitle(collapsed, canBroadcast) {
   return (collapsed ? 'Показать сотрудников отдела' : 'Скрыть сотрудников отдела') + (canBroadcast ? ' · ПКМ — написать всему отделу' : '');
@@ -854,6 +871,7 @@ function applyUnreadState(state) {
     setUnreadBadge(row, unreadDmCounts[row.dataset.uid] || 0);
   });
   setUnreadBadge(document.getElementById('historyRow'), unreadBroadcastCount);
+  refreshDeptPeeks();
 }
 desktop.onUnreadState(applyUnreadState);
 
@@ -1063,7 +1081,13 @@ function renderList() {
     if (collapsed) rowsWrap.style.maxHeight = '0px'; // сразу схлопнуто, без анимации при первой отрисовке
     users.forEach(u => rowsWrap.appendChild(makeUserRow(u)));
     list.appendChild(rowsWrap);
+
+    const peek = document.createElement('div');
+    peek.className = 'dept-peek';
+    peek.dataset.dept = key;
+    list.appendChild(peek);
   }
+  refreshDeptPeeks();
 }
 
 let deptOrderCache = []; // имена отделов в порядке, заданном на сервере (стрелками ↑↓ в веб-панели)
