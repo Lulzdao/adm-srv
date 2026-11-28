@@ -4,7 +4,7 @@
 # из панели). Аналог iskra-update.ps1 у Windows:
 #   1. Сама «Искра» в режиме Node (updater.js) узнаёт выложенную версию, качает .deb в закрытую папку
 #      /var/cache/iskra-update и сверяет sha512. В обычный день на этом всё и кончается.
-#   2. Отсюда ставится пакет (dpkg -i). Перед этим работающие окна «Искры» у сотрудников закрываются
+#   2. Отсюда ставится пакет (apt-get, см. шаг 3). Перед этим работающие окна «Искры» у сотрудников закрываются
 #      (иначе файлы меняются под работающей программой), после — открываются снова, свёрнутыми.
 # Журнал — /var/log/iskra/updater.log (общий с updater.js; строки те же, что у Windows, — их разбирает
 # updater-status.js для панели «Клиенты»).
@@ -54,6 +54,15 @@ if [ "$(dirname -- "$installer")" != "$dir" ] || [ "${installer%.deb}" = "$insta
   exit 1
 fi
 
+# Встанет ли пакет — до того, как закрывать окна сотрудников. Пробный прогон apt: зависимости нового
+# пакета должны быть в системе (или в доступном репозитории). Не встанет — «Искра» не тронута, причина в журнале.
+if ! sim=$(LANG=C apt-get install -s --no-install-recommends "$installer" 2>&1); then
+  echo "$sim" | tail -6 >> "$LOG"
+  log "install $version: exit code 100 (зависимости пакета не выполняются — установка не начиналась)"
+  rm -rf -- "$dir"
+  exit 1
+fi
+
 # --- 2. закрыть «Искру» у сотрудников, запомнив, кому вернуть ---
 relaunch=$(mktemp -d)
 n=0
@@ -80,7 +89,10 @@ for i in 1 2 3 4 5 6 7 8 9 10; do pgrep -x iskra >/dev/null 2>&1 || break; sleep
 pkill -KILL -x iskra 2>/dev/null
 
 # --- 3. поставить ---
-DEBIAN_FRONTEND=noninteractive dpkg -i "$installer" >> "$LOG" 2>&1
+# apt-get, а не dpkg -i: при невыполнимой зависимости apt отказывает заранее и ничего не меняет, а dpkg
+# оставил бы пакет недонастроенным (программа не запустится). Без рекомендуемых (x11vnc и т. п.): их
+# установка — дело администратора; репозиторием на ПК бывает диск, которого в приводе нет.
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --allow-downgrades -o Dpkg::Options::=--force-confold "$installer" >> "$LOG" 2>&1
 rc=$?
 log "install $version: exit code $rc"
 rm -rf -- "$dir"

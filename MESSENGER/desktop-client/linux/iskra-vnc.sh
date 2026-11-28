@@ -22,6 +22,22 @@ POL=/etc/iskra/config.json
 mkdir -p "$LOGDIR" "$RUN" && chmod 0755 "$LOGDIR" "$RUN"
 log() { echo "$(date '+%F %T') $*" >> "$LOGDIR/vnc.log"; }
 
+# --- какой x11vnc: системный (Astra 1.8 — из репозитория) или из комплекта (Astra 1.7, в её репозитории
+# x11vnc нет — x11vnc-deb10/README.md). Путь — только root: каталог /opt/Iskra и файлы в нём ставит пакет.
+if [ -x /usr/bin/x11vnc ]; then
+  X11VNC=/usr/bin/x11vnc
+elif [ -x "$DIR/x11vnc-deb10/x11vnc" ]; then
+  X11VNC="$DIR/x11vnc-deb10/x11vnc"
+  export LD_LIBRARY_PATH="$DIR/x11vnc-deb10"
+  if ! "$X11VNC" -version >/dev/null 2>&1; then
+    log "x11vnc из комплекта не запускается (нужен libssl1.1 — это Astra 1.7); поставьте x11vnc из репозитория: apt install x11vnc"
+    exec sleep 300
+  fi
+else
+  log 'x11vnc не найден — удалённый доступ выключен (apt install x11vnc)'
+  exec sleep 300
+fi
+
 # --- пароль ---
 if [ ! -s "$PWFILE" ] || [ -L "$PWFILE" ]; then
   log "нет $PWFILE — удалённый доступ выключен (положите пароль: одна строка, root:root, 0600)"
@@ -34,7 +50,7 @@ if [ "$own" != 0 ] || [ $((8#$mode & 077)) -ne 0 ]; then
 fi
 pw=$(head -n1 "$PWFILE" | tr -d '\r\n')
 umask 077
-x11vnc -storepasswd "$pw" "$RUN/vnc.passwd" >/dev/null 2>&1 || { log 'не удалось подготовить пароль VNC'; exec sleep 300; }
+"$X11VNC" -storepasswd "$pw" "$RUN/vnc.passwd" >/dev/null 2>&1 || { log 'не удалось подготовить пароль VNC'; exec sleep 300; }
 umask 022
 
 # --- политика: верим, только если её меняет один root (как iskra-update.sh) ---
@@ -102,7 +118,7 @@ fi
 log "запуск x11vnc: порт $PORT, адреса: ${allow:-любые}, согласие: $(cat "$RUN/vnc-query")"
 # -auth guess: x11vnc сам находит ключ X — и у экрана входа, и у сеанса сотрудника. Сеанс сменился —
 # X перезапускается, x11vnc выходит, служба поднимает его снова (Restart=always).
-exec x11vnc -display :0 -auth guess -rfbport $PORT -rfbauth "$RUN/vnc.passwd" -forever -shared \
+exec "$X11VNC" -display :0 -auth guess -rfbport $PORT -rfbauth "$RUN/vnc.passwd" -forever -shared \
   -noipv6 -nolookup -noxdamage "${allow_args[@]}" \
   -accept "$DIR/vnc-accept.sh" -afteraccept "$DIR/vnc-notify.sh connected" -gone "$DIR/vnc-notify.sh gone" \
   -o "$LOGDIR/x11vnc.log"

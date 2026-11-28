@@ -1,3 +1,6 @@
 *.patch -text
 # Сценарии и службы для Linux (Astra): только LF, иначе bash/systemd на ПК их не прочтут.
 MESSENGER/desktop-client/linux/** text eol=lf
+# Готовые программы (x11vnc из Debian 10 для Astra 1.7) — двоичные, переводы строк не трогать
+MESSENGER/desktop-client/linux/x11vnc-deb10/x11vnc binary
+MESSENGER/desktop-client/linux/x11vnc-deb10/*.so.* binary

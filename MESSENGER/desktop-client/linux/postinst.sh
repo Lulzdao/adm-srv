@@ -46,7 +46,7 @@ install -d -m 0755 -o root -g root /etc/iskra
 # служб не должны зависеть от того, как пакет разложен внутри /opt.
 L="$APP_DIR/resources/linux"
 if [ -d /run/systemd/system ] && [ -d "$L/systemd" ]; then
-    chmod 0755 "$L/iskra-update.sh" "$L/iskra-vnc.sh" "$L/vnc-accept.sh" "$L/vnc-notify.sh" || true
+    chmod 0755 "$L/iskra-update.sh" "$L/iskra-vnc.sh" "$L/vnc-accept.sh" "$L/vnc-notify.sh" "$L/x11vnc-deb10/x11vnc" || true
     for u in iskra-update.service iskra-update.timer iskra-update.path iskra-vnc.service; do
         install -m 0644 "$L/systemd/$u" "/lib/systemd/system/$u"
     done

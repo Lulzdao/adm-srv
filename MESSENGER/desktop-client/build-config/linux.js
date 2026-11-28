@@ -48,9 +48,11 @@ module.exports = {
     // Сверх того, что electron-builder добавляет сам (gtk3, nss, notify, xss, xtst, xdg-utils, …):
     // ca-certificates — корень организации ставится в системное хранилище (postinst).
     depends: ['libgtk-3-0', 'libnotify4', 'libnss3', 'libxss1', 'libxtst6', 'xdg-utils', 'libatspi2.0-0',
-      'libuuid1', 'libsecret-1-0', 'ca-certificates',
-      // Удалённый доступ для техподдержки (linux/iskra-vnc.sh) и окно согласия сотрудника (fly-dialog).
-      'x11vnc'],
+      'libuuid1', 'libsecret-1-0', 'ca-certificates'],
+    // x11vnc — удалённый доступ для техподдержки (linux/iskra-vnc.sh). Не обязательной зависимостью: в
+    // репозитории Astra 1.7 его нет, и пакет бы не встал. Там iskra-vnc.sh берёт x11vnc из комплекта
+    // (linux/x11vnc-deb10), на 1.8 apt поставит системный из рекомендуемых.
+    recommends: ['x11vnc'],
     afterInstall: 'linux/postinst.sh',
     afterRemove: 'linux/postrm.sh',
   },
