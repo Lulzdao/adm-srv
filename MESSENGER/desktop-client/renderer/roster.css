@@ -135,6 +135,8 @@
   .dept-rows { overflow: hidden; transition: max-height .2s ease; }
   /* Кто написал, а его отдел свёрнут, — виден под заголовком отдела (см. refreshDeptPeeks) */
   .dept-peek:empty { display: none; }
+  /* В поиске отделы не сворачиваются (renderList) */
+  .section.in-search { cursor: default; }
 
   .row { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 9px; cursor: pointer; transition: background .12s; }
   /* Интервал между СОСЕДНИМИ строками сотрудников — короче стандартного padding-based (на ~30%),

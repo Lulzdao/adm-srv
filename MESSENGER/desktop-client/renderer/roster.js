@@ -910,16 +910,14 @@ function openSelectedRow() {
   return false;
 }
 
-// opts.showDept — под именем ещё и отдел(ы): в поиске список плоский, без заголовков отделов,
-// и однофамильцев иначе не различить.
-function makeUserRow(u, opts = {}) {
+function makeUserRow(u) {
   const isMe = u.id === me.id;
   const p = presence[u.id] || { state: 'offline', hosts: [] };
   const name = displayNameOf(u);
   const row = document.createElement('div');
   row.className = 'row' + (isMe ? ' is-me' : '');
   row.dataset.uid = u.id; // нужно для точечного обновления статуса без пересборки всего списка
-  row.innerHTML = `<div class="dot ${p.state}"></div><div class="rt"><div class="n">${escapeHtml(name)}${isMe ? ' <span class="me-tag">это вы</span>' : ''}</div><div class="sub">${escapeHtml(presenceSub(p))}</div>${opts.showDept ? `<div class="dept-line">${escapeHtml(departmentKeysOf(u).join(', '))}</div>` : ''}</div><span class="unread-badge"></span>`;
+  row.innerHTML = `<div class="dot ${p.state}"></div><div class="rt"><div class="n">${escapeHtml(name)}${isMe ? ' <span class="me-tag">это вы</span>' : ''}</div><div class="sub">${escapeHtml(presenceSub(p))}</div></div><span class="unread-badge"></span>`;
   if (!isMe) setUnreadBadge(row, unreadDmCounts[u.id] || 0);
   if (isMe) {
     row.title = 'Профиль и настройки';
@@ -1005,24 +1003,19 @@ function renderList() {
   const list = document.getElementById('list');
   list.innerHTML = '';
 
-  const allUsers = usersCache;
+  // Поиск — те же отделы, что в общем списке, но только с найденными и все развёрнуты (свёрнутость
+  // не учитывается и щелчком по заголовку не меняется). Группы во время поиска не показываются.
+  const searching = !!searchQuery;
+  const q = searchQuery.toLowerCase();
+  const allUsers = searching ? usersCache.filter(u => displayNameOf(u).toLowerCase().includes(q)) : usersCache;
 
-  // Группы — своя секция над отделами, без учёта поискового запроса (во время поиска ищем только
-  // среди людей — секция скрывается вместе с обычной группировкой по отделам, см. ниже).
-  if (!searchQuery) renderGroupsSection(list);
+  if (!searching) renderGroupsSection(list);
 
-  // Поиск — плоский список без группировки по отделам, без учёта свёрнутости
-  if (searchQuery) {
-    const q = searchQuery.toLowerCase();
-    const found = allUsers.filter(u => displayNameOf(u).toLowerCase().includes(q));
-    if (!found.length) {
-      const hint = document.createElement('div');
-      hint.className = 'empty-hint';
-      hint.textContent = 'Никого не найдено';
-      list.appendChild(hint);
-    } else {
-      found.forEach(u => list.appendChild(makeUserRow(u, { showDept: true })));
-    }
+  if (searching && !allUsers.length) {
+    const hint = document.createElement('div');
+    hint.className = 'empty-hint';
+    hint.textContent = 'Никого не найдено';
+    list.appendChild(hint);
     return;
   }
 
@@ -1052,12 +1045,14 @@ function renderList() {
 
   for (const key of orderedKeys) {
     const users = groups.get(key);
-    const collapsed = Depts.isCollapsed(deptState, key);
+    const collapsed = !searching && Depts.isCollapsed(deptState, key);
     const section = document.createElement('div');
-    section.className = 'section' + (collapsed ? ' collapsed' : '');
+    section.className = 'section' + (collapsed ? ' collapsed' : '') + (searching ? ' in-search' : '');
     section.dataset.dept = key;
-    section.innerHTML = `<span class="chev">${uiIcon('chevron')}</span><span class="stitle">${escapeHtml(key)}</span><span class="scount">${deptOnlineCount(users)}</span>`;
-    section.onclick = () => toggleDept(key);
+    // «в сети из всех» — по всему отделу, и в поиске тоже (так же считает updatePresenceOnly)
+    const deptAll = searching ? usersCache.filter(u => departmentKeysOf(u).includes(key)) : users;
+    section.innerHTML = `<span class="chev">${uiIcon('chevron')}</span><span class="stitle">${escapeHtml(key)}</span><span class="scount">${deptOnlineCount(deptAll)}</span>`;
+    if (!searching) section.onclick = () => toggleDept(key);
     // ПКМ по отделу — «Сообщение всему отделу». У псевдо-отдела "Без отдела" адресатов нет как
     // группы, поэтому меню там не появляется вовсе, а не появляется неработающим.
     const dept = deptsCache.find((d) => d.name === key);
@@ -1075,7 +1070,7 @@ function renderList() {
       };
       section.dataset.broadcast = '1';
     }
-    section.title = deptSectionTitle(collapsed, !!canWriteDept);
+    section.title = searching ? '' : deptSectionTitle(collapsed, !!canWriteDept);
     list.appendChild(section);
 
     const rowsWrap = document.createElement('div');
@@ -1083,6 +1078,7 @@ function renderList() {
     if (collapsed) rowsWrap.style.maxHeight = '0px'; // сразу схлопнуто, без анимации при первой отрисовке
     users.forEach(u => rowsWrap.appendChild(makeUserRow(u)));
     list.appendChild(rowsWrap);
+    if (searching) continue; // в поиске отделы развёрнуты — подсматривать некуда
 
     const peek = document.createElement('div');
     peek.className = 'dept-peek';
