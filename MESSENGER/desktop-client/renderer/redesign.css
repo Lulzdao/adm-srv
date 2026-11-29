@@ -98,6 +98,8 @@ body:has(#auth) #wcMax { display: none; }
 .row .n { font-weight: 500; }
 .row .sub { font-size: 10.5px; color: var(--muted); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row .sub:empty { display: none; }
+/* Отдел под именем — в результатах поиска (makeUserRow, showDept) */
+.row .dept-line { font-size: 10.5px; color: var(--muted); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Аватаров нет — только кружок статуса с ореолом. */
 #list .dot { width: 9px; height: 9px; margin: 0 3px 0 4px; }
 #list .dot.active { box-shadow: 0 0 0 3px rgba(90, 209, 154, .2); }

@@ -910,14 +910,16 @@ function openSelectedRow() {
   return false;
 }
 
-function makeUserRow(u) {
+// opts.showDept — под именем ещё и отдел(ы): в поиске список плоский, без заголовков отделов,
+// и однофамильцев иначе не различить.
+function makeUserRow(u, opts = {}) {
   const isMe = u.id === me.id;
   const p = presence[u.id] || { state: 'offline', hosts: [] };
   const name = displayNameOf(u);
   const row = document.createElement('div');
   row.className = 'row' + (isMe ? ' is-me' : '');
   row.dataset.uid = u.id; // нужно для точечного обновления статуса без пересборки всего списка
-  row.innerHTML = `<div class="dot ${p.state}"></div><div class="rt"><div class="n">${escapeHtml(name)}${isMe ? ' <span class="me-tag">это вы</span>' : ''}</div><div class="sub">${escapeHtml(presenceSub(p))}</div></div><span class="unread-badge"></span>`;
+  row.innerHTML = `<div class="dot ${p.state}"></div><div class="rt"><div class="n">${escapeHtml(name)}${isMe ? ' <span class="me-tag">это вы</span>' : ''}</div><div class="sub">${escapeHtml(presenceSub(p))}</div>${opts.showDept ? `<div class="dept-line">${escapeHtml(departmentKeysOf(u).join(', '))}</div>` : ''}</div><span class="unread-badge"></span>`;
   if (!isMe) setUnreadBadge(row, unreadDmCounts[u.id] || 0);
   if (isMe) {
     row.title = 'Профиль и настройки';
@@ -1019,7 +1021,7 @@ function renderList() {
       hint.textContent = 'Никого не найдено';
       list.appendChild(hint);
     } else {
-      found.forEach(u => list.appendChild(makeUserRow(u)));
+      found.forEach(u => list.appendChild(makeUserRow(u, { showDept: true })));
     }
     return;
   }
