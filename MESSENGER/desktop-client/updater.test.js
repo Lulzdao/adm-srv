@@ -74,7 +74,7 @@ test('версия на сервере не новее — ничего не к�
   try {
     let made = 0;
     const r = await prepare({ serverUrl: srv.url, track: 'win10', installedVersion: '1.0.26', makeDir: () => { made += 1; return tempDir(); } });
-    assert.deepStrictEqual(r, { update: false, published: '1.0.26', installed: '1.0.26' });
+    assert.deepStrictEqual(r, { update: false, published: '1.0.26', installed: '1.0.26', route: null }, 'route: null — дошли напрямую');
     assert.deepStrictEqual(srv.hits, ['/updates/win10/latest.yml'], 'за установщиком не ходили');
     assert.strictEqual(made, 0, 'папку под загрузку не создавали');
     assert.deepStrictEqual(srv.hosts, [os.hostname()], 'задание называет свой ПК (видно в «Нагрузке» панели)');
@@ -121,4 +121,92 @@ test('сервер недоступен или на нём нет файлов �
     await assert.rejects(prepare({ serverUrl: srv.url, track: 'win10', installedVersion: '1.0.26', makeDir: tempDir }), /ответил 404/);
   } finally { await srv.close(); }
   await assert.rejects(prepare({ serverUrl: 'http://127.0.0.1:1', track: 'win10', installedVersion: '1.0.26', makeDir: tempDir }));
+});
+
+// ---------- путь через прокси (30.11.2026: ПК за прокси не обновлялись — EACCES / ENOTFOUND) ----------
+
+const net = require('node:net');
+const { isUnreachable } = require('./updater');
+
+// Прокси в миниатюре: на любой CONNECT открывает туннель к target (наш сервер на localhost) и
+// запоминает, куда просили. status — что ответить вместо 200 (для «прокси не пустил»).
+async function proxyTo(targetPort, status = 200) {
+  const asked = [];
+  const server = http.createServer((req, res) => { res.writeHead(405); res.end(); });
+  server.on('connect', (req, client) => {
+    asked.push(req.url);
+    if (status !== 200) { client.end(`HTTP/1.1 ${status} Forbidden\r\n\r\n`); return; }
+    const up = net.connect(targetPort, '127.0.0.1', () => {
+      client.write('HTTP/1.1 200 Connection established\r\n\r\n');
+      up.pipe(client); client.pipe(up);
+    });
+    up.on('error', () => client.destroy());
+    client.on('error', () => up.destroy());
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return {
+    url: `http://127.0.0.1:${server.address().port}`, asked,
+    close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(r); }),
+  };
+}
+
+test('напрямую сервер не найден — установщик скачан через прокси, тем же путём', async () => {
+  const body = crypto.randomBytes(200 * 1024);
+  const srv = await feed({
+    '/updates/win10/latest.yml': ymlFor('1.0.27', 'iskra-setup-win10-1.0.27.exe', body),
+    '/updates/win10/iskra-setup-win10-1.0.27.exe': body,
+  });
+  const port = new URL(srv.url).port;
+  const proxy = await proxyTo(port);
+  const dir = tempDir();
+  try {
+    // Имя в зоне .invalid не разрешается никогда — как p48-srv-adm01 на ПК без DNS домена.
+    const r = await prepare({ serverUrl: `http://iskra-update.invalid:${port}`, track: 'win10', installedVersion: '1.0.26', makeDir: () => dir, proxies: [proxy.url] });
+    assert.strictEqual(r.update, true);
+    assert.strictEqual(r.route, proxy.url);
+    assert.ok(fs.readFileSync(r.installer).equals(body), 'файл дошёл через туннель целиком');
+    assert.deepStrictEqual(proxy.asked, [`iskra-update.invalid:${port}`, `iskra-update.invalid:${port}`], 'и latest.yml, и установщик — через прокси, по имени сервера');
+    assert.deepStrictEqual(srv.hosts, [os.hostname(), os.hostname()], 'имя ПК доходит и через прокси');
+  } finally { await proxy.close(); await srv.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('прокси по порядку: мёртвый и не пустивший пропускаются, причины всех путей — в одной ошибке', async () => {
+  const srv = await feed({ '/updates/win10/latest.yml': ymlFor('1.0.26', 'iskra-setup-win10-1.0.26.exe', Buffer.from('x')) });
+  const port = new URL(srv.url).port;
+  const refusing = await proxyTo(port, 403);
+  const good = await proxyTo(port);
+  try {
+    const r = await prepare({ serverUrl: `http://iskra-update.invalid:${port}`, track: 'win10', installedVersion: '1.0.26', makeDir: tempDir,
+      proxies: ['http://127.0.0.1:1', refusing.url, good.url] });
+    assert.deepStrictEqual(r, { update: false, published: '1.0.26', installed: '1.0.26', route: good.url });
+    assert.strictEqual(refusing.asked.length, 1);
+
+    await assert.rejects(
+      prepare({ serverUrl: `http://iskra-update.invalid:${port}`, track: 'win10', installedVersion: '1.0.26', makeDir: tempDir, proxies: ['http://127.0.0.1:1', refusing.url] }),
+      (err) => /^сервер недоступен: напрямую ENOTFOUND|^сервер недоступен: напрямую EAI_AGAIN/.test(err.message)
+        && /127\.0\.0\.1:1 ECONNREFUSED/.test(err.message) && /прокси ответил 403/.test(err.message),
+    );
+  } finally { await refusing.close(); await good.close(); await srv.close(); }
+});
+
+test('сервер ответил (404) — через прокси не переспрашиваем: путь тут ни при чём', async () => {
+  const srv = await feed({});
+  const proxy = await proxyTo(new URL(srv.url).port);
+  try {
+    await assert.rejects(prepare({ serverUrl: srv.url, track: 'win10', installedVersion: '1.0.26', makeDir: tempDir, proxies: [proxy.url] }), /ответил 404/);
+    assert.deepStrictEqual(proxy.asked, []);
+  } finally { await proxy.close(); await srv.close(); }
+});
+
+test('без списка прокси — как раньше, только напрямую', async () => {
+  await assert.rejects(prepare({ serverUrl: 'http://iskra-update.invalid:3103', track: 'win10', installedVersion: '1.0.26', makeDir: tempDir }), /^Error: сервер недоступен: напрямую/);
+});
+
+test('что считается «не дошли»: сетевые коды и тайм-ауты — да, сертификат и ответ сервера — нет', () => {
+  const e = (code, message = 'x') => Object.assign(new Error(message), { code });
+  for (const code of ['EACCES', 'ENOTFOUND', 'ECONNREFUSED', 'ETIMEDOUT', 'EHOSTUNREACH']) assert.strictEqual(isUnreachable(e(code)), true, code);
+  assert.strictEqual(isUnreachable(e(undefined, 'сервер не отвечает: https://x')), true);
+  assert.strictEqual(isUnreachable(e('UNABLE_TO_VERIFY_LEAF_SIGNATURE')), false, 'чужой сертификат — не повод идти другим путём');
+  assert.strictEqual(isUnreachable(e('SELF_SIGNED_CERT_IN_CHAIN')), false);
+  assert.strictEqual(isUnreachable(e(undefined, 'сервер ответил 404 на x')), false);
 });
