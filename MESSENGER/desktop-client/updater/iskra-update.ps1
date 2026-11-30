@@ -91,10 +91,29 @@ function Get-RepairInstaller {
 	}
 	if ($server -notmatch '^https://') { Write-Log "repair: server address is not https: $server"; return $null }
 	$base = "$server/updates/$track"
-	$wc = New-Object Net.WebClient
-	$wc.Headers.Add('X-Iskra-Host', $env:COMPUTERNAME)
-	try { $text = $wc.DownloadString("$base/latest.yml") }
-	catch { Write-Log ("repair: latest.yml not downloaded from {0}: {1}" -f $base, $_.Exception.Message); return $null }
+	# Сначала напрямую, потом через прокси по порядку — как updater.js (список и причина — в config.js,
+	# UPDATE_PROXIES). Список из политики (updateProxies) заменяет встроенный; [] — только напрямую.
+	$proxies = @('http://192.168.254.87:8080', 'http://10.148.12.87:3128', 'http://192.168.255.95:8888')
+	if (Test-Path -LiteralPath $cfg) {
+		$pl = [regex]::Match([IO.File]::ReadAllText($cfg), '"updateProxies"\s*:\s*(\[[^\]]*\]|"[^"]*")')
+		if ($pl.Success) {
+			$proxies = @()
+			foreach ($m in [regex]::Matches($pl.Groups[1].Value, 'http://[A-Za-z0-9.-]+:\d{1,5}')) { $proxies += $m.Value }
+		}
+	}
+	$text = $null
+	$failed = @()
+	foreach ($route in (@('') + $proxies)) {
+		$wc = New-Object Net.WebClient
+		$wc.Headers.Add('X-Iskra-Host', $env:COMPUTERNAME)
+		if ($route) { $wc.Proxy = New-Object Net.WebProxy($route) }
+		try { $text = $wc.DownloadString("$base/latest.yml"); break }
+		catch {
+			$name = $route; if (-not $name) { $name = 'direct' }
+			$failed += ("{0}: {1}" -f $name, $_.Exception.Message)
+		}
+	}
+	if ($null -eq $text) { Write-Log ("repair: latest.yml not downloaded from {0}: {1}" -f $base, ($failed -join '; ')); return $null }
 	$v = [regex]::Match($text, '(?m)^version:\s*[''"]?(\d+\.\d+\.\d+)')
 	$f = [regex]::Match($text, '(?m)^path:\s*[''"]?([A-Za-z0-9][A-Za-z0-9._-]*\.exe)')
 	$h = [regex]::Match($text, '(?m)^sha512:\s*[''"]?([A-Za-z0-9+/]{86}==)')

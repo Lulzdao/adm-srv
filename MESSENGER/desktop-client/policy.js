@@ -4,8 +4,19 @@
 
 const EMPTY = Object.freeze({
   serverUrl: null, allowInsecureHttp: false, extraCa: [], source: null,
-  vncViewerPath: null, vncPort: null, vncViewerArgs: null,
+  vncViewerPath: null, vncPort: null, vncViewerArgs: null, updateProxies: null,
 });
+
+// Прокси для задания обновления: только «http://адрес:порт», без логина и пароля (задание работает
+// от имени системы, входить ему в прокси нечем). Остальное отбрасываем молча, а не всю политику:
+// опечатка в одном адресе не должна отключать адрес сервера и корни.
+function parseProxies(value) {
+  if (value === undefined || value === null) return null;
+  return [].concat(value)
+    .filter((p) => typeof p === 'string')
+    .map((p) => p.trim().replace(/\/+$/, ''))
+    .filter((p) => /^http:\/\/[A-Za-z0-9.-]+:\d{1,5}$/.test(p) && Number(p.split(':')[2]) > 0 && Number(p.split(':')[2]) < 65536);
+}
 
 /**
  * @param raw       текст файла (как прочитан с диска) или null, если файла нет
@@ -55,6 +66,9 @@ function parseMachinePolicy(raw, readFile, source) {
       vncViewerPath: typeof cfg.vncViewerPath === 'string' && cfg.vncViewerPath.trim() ? cfg.vncViewerPath.trim() : null,
       vncPort: Number.isInteger(cfg.vncPort) && cfg.vncPort > 0 && cfg.vncPort < 65536 ? cfg.vncPort : null,
       vncViewerArgs: Array.isArray(cfg.vncViewerArgs) ? cfg.vncViewerArgs.filter((a) => typeof a === 'string' && a) : null,
+      // Через какие прокси задание обновления (updater.js) пробует сервер, если напрямую не вышло.
+      // null — список из сборки (config.js UPDATE_PROXIES); [] — только напрямую.
+      updateProxies: parseProxies(cfg.updateProxies),
     },
     error: null,
   };

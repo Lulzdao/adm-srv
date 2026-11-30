@@ -32,6 +32,7 @@ const os = require('os');
 const http = require('http');
 const https = require('https');
 const tls = require('tls');
+const net = require('net');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const { ROOT_STORE_COMMAND, pemsFromStoreOutput } = require('./root-store');
@@ -85,12 +86,47 @@ function resolveServerUrl(policy, builtIn) {
 
 // ---------- сеть ----------
 
-function get(url, ca) {
+const PROXY_CONNECT_TIMEOUT_MS = 15000; // прокси, недоступный из этой сети, ждём недолго
+
+// Туннель через прокси (CONNECT host:port). Отдаёт сырой сокет до сервера; TLS поверх него — уже наш,
+// с нашей проверкой сертификата, так что прокси видит только адрес и зашифрованный поток.
+function tunnel(proxy, target) {
   return new Promise((resolve, reject) => {
-    const lib = url.startsWith('https:') ? https : http;
-    // X-Iskra-Host — имя ПК: в разделе «Нагрузка» панели видно, какая машина качает обновление
-    // (задание работает от имени системы, без входа, и иначе там был бы только адрес).
-    const req = lib.get(url, { ca, timeout: REQUEST_TIMEOUT_MS, headers: { 'X-Iskra-Host': os.hostname() } }, (res) => {
+    const p = new URL(proxy);
+    const hostPort = `${target.hostname}:${target.port || (target.protocol === 'https:' ? 443 : 80)}`;
+    const req = http.request({
+      host: p.hostname, port: Number(p.port) || 80, method: 'CONNECT', path: hostPort,
+      headers: { Host: hostPort }, agent: false, timeout: PROXY_CONNECT_TIMEOUT_MS,
+    });
+    req.on('connect', (res, socket) => {
+      if (res.statusCode !== 200) { socket.destroy(); reject(new Error(`прокси ответил ${res.statusCode}`)); return; }
+      resolve(socket);
+    });
+    req.on('timeout', () => req.destroy(new Error('прокси не отвечает')));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+// route — null (напрямую) или адрес прокси «http://адрес:порт».
+async function get(url, ca, route = null) {
+  const target = new URL(url);
+  const isHttps = target.protocol === 'https:';
+  const lib = isHttps ? https : http;
+  // X-Iskra-Host — имя ПК: в разделе «Нагрузка» панели видно, какая машина качает обновление
+  // (задание работает от имени системы, без входа, и иначе там был бы только адрес).
+  const opts = { ca, timeout: REQUEST_TIMEOUT_MS, headers: { 'X-Iskra-Host': os.hostname() } };
+  if (route) {
+    const raw = await tunnel(route, target);
+    // tls.connect сам проверяет и цепочку (ca), и имя в сертификате (servername) — как без прокси.
+    // servername — только имя: адрес там запрещён (RFC 6066), а имя в сертификате проверяется и без него.
+    const sock = isHttps ? tls.connect({ socket: raw, servername: net.isIP(target.hostname) ? undefined : target.hostname, host: target.hostname, ca }) : raw;
+    // Без agent: только тогда http берёт сокет из createConnection (с agent: false он завёл бы
+    // своего агента и пошёл бы к серверу напрямую). Соединение одноразовое — Connection: close.
+    opts.createConnection = () => sock;
+  }
+  return new Promise((resolve, reject) => {
+    const req = lib.get(url, opts, (res) => {
       if (res.statusCode !== 200) { res.resume(); reject(new Error(`сервер ответил ${res.statusCode} на ${url}`)); return; }
       resolve(res);
     });
@@ -99,8 +135,18 @@ function get(url, ca) {
   });
 }
 
-async function fetchText(url, ca) {
-  const res = await get(url, ca);
+// Ошибка «не дошли до сервера» — повод попробовать следующий путь (прокси). Всё остальное — ответ
+// сервера, чужой сертификат, неверный файл — нет: через прокси было бы то же самое, а проверку
+// сертификата сменой пути не обходим.
+const UNREACHABLE_CODES = ['EACCES', 'EPERM', 'ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET',
+  'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT', 'EADDRNOTAVAIL'];
+function isUnreachable(err) {
+  if (err && UNREACHABLE_CODES.includes(err.code)) return true;
+  return /^(сервер не отвечает|прокси не отвечает|прокси ответил)/.test(String(err && err.message));
+}
+
+async function fetchText(url, ca, route) {
+  const res = await get(url, ca, route);
   const chunks = [];
   let size = 0;
   for await (const chunk of res) {
@@ -112,8 +158,8 @@ async function fetchText(url, ca) {
 }
 
 // Качает в файл и возвращает { size, sha512 } — сумма считается по ходу, второй раз файл не читаем.
-async function download(url, ca, file, expectedSize) {
-  const res = await get(url, ca);
+async function download(url, ca, file, expectedSize, route) {
+  const res = await get(url, ca, route);
   const hash = crypto.createHash('sha512');
   const out = fs.createWriteStream(file, { flags: 'wx' }); // wx: файл должен быть новым
   let size = 0;
@@ -130,25 +176,46 @@ async function download(url, ca, file, expectedSize) {
   return { size, sha512: hash.digest('base64') };
 }
 
+// latest.yml — первым путём, которым дошли: напрямую, потом прокси по порядку. Тем же путём потом
+// качается установщик. Не дошли никак — одна ошибка со всеми причинами (её видно в панели).
+async function fetchLatest(url, ca, routes) {
+  const failed = [];
+  for (const route of routes) {
+    try {
+      return { text: await fetchText(url, ca, route), route };
+    } catch (err) {
+      if (!isUnreachable(err)) {
+        if (route) err.message = `через ${route}: ${err.message}`;
+        throw err;
+      }
+      failed.push(`${route ? route.replace(/^http:\/\//, '') : 'напрямую'} ${err.code || err.message}`);
+    }
+  }
+  throw new Error(`сервер недоступен: ${failed.join('; ')}`);
+}
+
 // ---------- главное ----------
 
 /**
  * Узнаёт выложенную версию и, если она новее установленной, скачивает и проверяет установщик.
- * @returns { update: false, published, installed } | { update: true, version, installer, dir }
+ * proxies — прокси «http://адрес:порт»: пробуются по порядку, если напрямую до сервера не дошли.
+ * @returns { update: false, published, installed, route } | { update: true, version, installer, dir, route }
+ *          (route — null, если дошли напрямую, иначе адрес прокси)
  */
-async function prepare({ serverUrl, track, installedVersion, ca, makeDir }) {
+async function prepare({ serverUrl, track, installedVersion, ca, makeDir, proxies = [] }) {
   const base = `${serverUrl}/updates/${track}`;
   // electron-builder для Linux описывает версию в latest-linux.yml, для Windows — в latest.yml.
-  const info = parseLatestYml(await fetchText(`${base}/${track === 'linux' ? 'latest-linux.yml' : 'latest.yml'}`, ca));
-  if (!isNewer(info.version, installedVersion)) return { update: false, published: info.version, installed: installedVersion };
+  const { text, route } = await fetchLatest(`${base}/${track === 'linux' ? 'latest-linux.yml' : 'latest.yml'}`, ca, [null, ...proxies]);
+  const info = parseLatestYml(text);
+  if (!isNewer(info.version, installedVersion)) return { update: false, published: info.version, installed: installedVersion, route };
 
   const dir = makeDir();
   try {
     const file = path.join(dir, info.file);
-    const got = await download(`${base}/${encodeURIComponent(info.file)}`, ca, file, info.size);
+    const got = await download(`${base}/${encodeURIComponent(info.file)}`, ca, file, info.size, route);
     if (info.size && got.size !== info.size) throw new Error(`размер не сошёлся: скачано ${got.size}, заявлено ${info.size}`);
     if (got.sha512 !== info.sha512) throw new Error('контрольная сумма установщика не сошлась');
-    return { update: true, version: info.version, installer: file, dir };
+    return { update: true, version: info.version, installer: file, dir, route };
   } catch (err) {
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* уберёт следующий запуск */ }
     throw err;
@@ -267,7 +334,7 @@ function removeStaleDirs() {
 
 async function main() {
   const pkg = require('./package.json');
-  const { SERVER_URL } = require('./config');
+  const { SERVER_URL, UPDATE_PROXIES } = require('./config');
   const { parseMachinePolicy } = require('./policy');
 
   let raw = null;
@@ -281,7 +348,10 @@ async function main() {
   const serverUrl = resolveServerUrl(policy, SERVER_URL);
   let result;
   try {
-    result = await prepare({ serverUrl, track, installedVersion: pkg.version, ca: trustAnchors(policy), makeDir: makeSecureDir });
+    // Прокси — из политики, если она их задаёт (в том числе пустым списком), иначе из сборки.
+    // Только для https: открытый http через чужой узел не пускаем.
+    const proxies = /^https:/i.test(serverUrl) ? (policy.updateProxies || UPDATE_PROXIES || []) : [];
+    result = await prepare({ serverUrl, track, installedVersion: pkg.version, ca: trustAnchors(policy), makeDir: makeSecureDir, proxies });
   } catch (err) {
     // Сертификат не признан — дописываем, чей корень предъявлен: сервер отдаёт цепочку до корня
     // домена, и чужой корень значит, что соединение по дороге кто-то подменяет (проверка HTTPS
@@ -294,11 +364,11 @@ async function main() {
   }
 
   if (!result.update) {
-    log(`check: installed ${result.installed}, published ${result.published} - nothing to do (${os.hostname()})`);
+    log(`check: installed ${result.installed}, published ${result.published} - nothing to do (${os.hostname()}${result.route ? `, via proxy ${result.route}` : ''})`);
     process.stdout.write('update=0\n');
     return;
   }
-  log(`download ok: ${pkg.version} -> ${result.version}, ${path.basename(result.installer)}`);
+  log(`download ok: ${pkg.version} -> ${result.version}, ${path.basename(result.installer)}${result.route ? `, via proxy ${result.route}` : ''}`);
   process.stdout.write(`update=1\nversion=${result.version}\ninstaller=${result.installer}\ndir=${result.dir}\n`);
 }
 
@@ -310,4 +380,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { parseVersion, isNewer, parseLatestYml, resolveServerUrl, prepare, presentedRoot };
+module.exports = { parseVersion, isNewer, parseLatestYml, resolveServerUrl, prepare, presentedRoot, isUnreachable, fetchLatest };
