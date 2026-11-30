@@ -437,6 +437,24 @@ const markDmRead = db.prepare(`
 const unreadDmCounts = db.prepare(`
   SELECT from_id, COUNT(*) AS c FROM messages WHERE to_id = ? AND read_at IS NULL AND deleted_at IS NULL GROUP BY from_id
 `);
+// Список «Чаты» в клиенте (GET /api/conversations): последнее сообщение каждой личной переписки
+// пользователя и каждой его группы. Собеседник — «другой» в паре (с самим собой — он же).
+const recentDmLast = db.prepare(`
+  SELECT m.id, m.from_id, m.to_id, m.text, m.file_name, m.files_json, m.created_at,
+         CASE WHEN m.from_id = ? THEN m.to_id ELSE m.from_id END AS peer
+  FROM messages m
+  WHERE m.id IN (
+    SELECT MAX(id) FROM messages
+    WHERE (from_id = ? OR to_id = ?) AND to_id IS NOT NULL AND deleted_at IS NULL
+    GROUP BY CASE WHEN from_id = ? THEN to_id ELSE from_id END)
+`);
+const recentGroupLast = db.prepare(`
+  SELECT g.id, g.name, g.created_at, m.id AS msg_id, m.from_id, m.text, m.file_name, m.files_json,
+         m.created_at AS msg_at, u.display_name AS from_user
+  FROM groups g JOIN group_members gm ON gm.group_id = g.id AND gm.user_id = ?
+  LEFT JOIN messages m ON m.id = (SELECT MAX(id) FROM messages WHERE room = 'group:' || g.id AND deleted_at IS NULL)
+  LEFT JOIN users u ON u.id = m.from_id
+`);
 const dmHistoryDays = db.prepare(`
   SELECT strftime('%Y-%m-%d', datetime(m.created_at/1000, 'unixepoch', ?)) AS day, COUNT(*) AS count
   FROM messages m WHERE ((m.from_id = ? AND m.to_id = ?) OR (m.from_id = ? AND m.to_id = ?)) AND m.deleted_at IS NULL GROUP BY day ORDER BY day DESC
@@ -1179,6 +1197,30 @@ app.get('/api/unread-dms', auth, (req, res) => {
   const result = {};
   rows.forEach((r) => { result[r.from_id] = r.c; });
   res.json(result);
+});
+
+// Список «Чаты» клиента: с кем есть личная переписка и в каких группах человек состоит — у каждой
+// последнее сообщение (для строки списка: начало текста, файл, время). Непрочитанные считает сам
+// клиент (как и для списка сотрудников), здесь их нет. Текст обрезан — в строке видно только начало.
+function lastMessagePreview(row, id = row.id, createdAt = row.created_at) {
+  let files = [];
+  if (row.files_json) { try { files = JSON.parse(row.files_json); } catch { files = []; } }
+  else if (row.file_name) files = [{ name: row.file_name }];
+  return {
+    id, from_id: row.from_id, created_at: createdAt,
+    text: String(row.text || '').replace(/\s+/g, ' ').trim().slice(0, 200),
+    files: files.length, file: files.length ? String(files[0].name || '') : '',
+  };
+}
+app.get('/api/conversations', auth, (req, res) => {
+  const me = req.user.id;
+  const dms = recentDmLast.all(me, me, me, me).map((r) => ({ user_id: r.peer, last: lastMessagePreview(r) }));
+  const groups = recentGroupLast.all(me).map((g) => ({
+    id: g.id, name: g.name, created_at: g.created_at,
+    last: g.msg_id ? lastMessagePreview(g, g.msg_id, g.msg_at) : null,
+    ...(g.msg_id ? { last_from_user: g.from_user } : {}),
+  }));
+  res.json({ dms, groups });
 });
 
 // ---------- Рассылки ----------

@@ -210,6 +210,7 @@ async function resyncAfterReconnect() {
     await seedMissedUnread();
     refreshUsers().catch(() => {});
     refreshGroups().then(renderList).catch(() => {});
+    refreshConversations(); // пока не было связи, могли написать — «Чаты» перечитываем целиком
     refreshBroadcastPreview();
     const after = (await desktop.getUnreadState()).dms || {};
     const grew = Object.keys(after).filter((uid) => (after[uid] || 0) > (before[uid] || 0));
@@ -292,6 +293,11 @@ function connectWs() {
     if (data.type === 'message_deleted' && data.from_id !== me.id) {
       desktop.messageDeleted({ id: data.id, from_id: data.from_id, unread: !!data.unread && data.to_id === me.id });
     }
+    // «Чаты»: новое сообщение (своё из окна чата — тоже) поднимает переписку наверх; исправленное или
+    // удалённое последнее — меняет подпись под именем.
+    if (data.type === 'message') noteChatMessage(data);
+    if (data.type === 'message_edited') noteChatEdit(data);
+    if (data.type === 'message_deleted') noteChatDelete(data);
     // Объявление удалили в панели — в строке «Объявления» могло стоять именно оно.
     if (data.type === 'broadcast_deleted') refreshBroadcastPreview();
     if (data.type === 'broadcast') {
@@ -311,7 +317,7 @@ function connectWs() {
     if (data.type === 'users-changed') { refreshUsers(); refreshMe(); }
     // Группу создали/переименовали/поменяли состав/удалили — у нас самих или у кого-то ещё —
     // перечитываем свой список групп (дёшево, групп мало) и перерисовываем сайдбар.
-    if (data.type === 'groups-changed') refreshGroups().then(renderList);
+    if (data.type === 'groups-changed') { refreshGroups().then(renderList); scheduleConversationsRefresh(); }
   };
   ws.onclose = () => {
     if (window.appShuttingDown) return; // выключается ПК — не переподключаемся и не показываем «нет связи»
@@ -554,9 +560,11 @@ function paintRangeFill(range) {
 // рядом, больше нет.
 function hideHistoryRowUp() {
   document.getElementById('historyRow').classList.add('hidden-up');
+  document.getElementById('modeSwitch').classList.add('hidden-up'); // и переключатель «Чаты / Сотрудники» под ними
 }
 function showHistoryRow() {
   document.getElementById('historyRow').classList.remove('hidden-up');
+  document.getElementById('modeSwitch').classList.remove('hidden-up');
 }
 
 function toggleProfilePanel() {
@@ -872,8 +880,155 @@ function applyUnreadState(state) {
   });
   setUnreadBadge(document.getElementById('historyRow'), unreadBroadcastCount);
   refreshDeptPeeks();
+  paintChatsBadge();
 }
 desktop.onUnreadState(applyUnreadState);
+
+// ---------- Переключатель «Чаты / Сотрудники» ----------
+// «Чаты» — только свои переписки (личные и группы), сверху — где писали последним, как в обычных
+// мессенджерах; «Сотрудники» — весь список по отделам, как было всегда. Выбор запоминается.
+// Данные «Чатов» — с сервера (GET /api/conversations, сервер 1.1.34+), дальше их ведут живые
+// WS-события (noteChatMessage и соседи); подписи и порядок — renderer/chats.js.
+// Старый сервер (404) — переключателя нет, только «Сотрудники».
+let listMode = localStorage.getItem('rosterMode') === 'staff' ? 'staff' : 'chats';
+let conversations = null; // null — «Чаты» недоступны (сервер ещё не ответил или он старый)
+
+const chatsMode = () => listMode === 'chats' && !!conversations;
+
+function setListMode(next) {
+  if (next === listMode) return;
+  listMode = next;
+  try { localStorage.setItem('rosterMode', next); } catch { /* не запомнится — не беда */ }
+  paintModeSwitch();
+  renderList();
+  document.getElementById('list').scrollTop = 0;
+}
+function paintModeSwitch() {
+  const sw = document.getElementById('modeSwitch');
+  sw.hidden = !conversations;
+  const current = chatsMode() ? 'chats' : 'staff';
+  sw.querySelectorAll('button[data-mode]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.mode === current);
+    b.setAttribute('aria-selected', String(b.dataset.mode === current));
+  });
+  document.getElementById('searchInput').placeholder = current === 'chats' ? 'Найти чат или человека' : 'Найти сотрудника';
+}
+// На «Чатах» — сколько всего непрочитанных личных: видно и тогда, когда открыты «Сотрудники».
+function paintChatsBadge() {
+  const badge = document.getElementById('modeChatsBadge');
+  const total = Object.values(unreadDmCounts).reduce((s, n) => s + (Number(n) || 0), 0);
+  badge.textContent = total > 99 ? '99+' : String(total);
+  badge.classList.toggle('on', total > 0);
+}
+document.querySelectorAll('#modeSwitch button[data-mode]').forEach((b) => {
+  b.querySelector('.ms-icon').innerHTML = uiIcon(b.querySelector('.ms-icon').dataset.icon);
+  b.onclick = () => setListMode(b.dataset.mode);
+});
+paintModeSwitch();
+
+async function refreshConversations() {
+  let res;
+  try { res = await fetch(serverUrl + '/api/conversations', { headers: { Authorization: 'Bearer ' + token } }); } catch { return; }
+  if (res.status === 404) { conversations = null; paintModeSwitch(); renderList(); return; } // старый сервер
+  if (!res.ok) return;
+  try { conversations = Chats.fromServer(await res.json()); } catch { return; }
+  paintModeSwitch();
+  if (chatsMode()) renderList();
+}
+// Несколько событий подряд (удалили сообщение, поменяли группу) — один запрос.
+let conversationsTimer = null;
+function scheduleConversationsRefresh() {
+  clearTimeout(conversationsTimer);
+  conversationsTimer = setTimeout(refreshConversations, 400);
+}
+// Перерисовка — только когда «Чаты» на экране: в «Сотрудниках» список и так тот же.
+function rerenderChats() { if (chatsMode()) renderList(); }
+
+function noteChatMessage(data) {
+  if (!conversations) return;
+  const next = Chats.applyMessage(conversations, data, me.id);
+  if (next) { conversations = next; rerenderChats(); }
+  else if (data.room && /^group:\d+$/.test(data.room)) scheduleConversationsRefresh(); // группы ещё нет в списке
+}
+function noteChatEdit(data) {
+  if (!conversations) return;
+  const next = Chats.applyEdit(conversations, data);
+  if (next) { conversations = next; rerenderChats(); }
+}
+function noteChatDelete(data) {
+  // Удалили последнее — подпись должна стать предыдущим сообщением, его знает только сервер.
+  if (conversations && conversations.some((c) => c.last && c.last.id === data.id)) scheduleConversationsRefresh();
+}
+
+// Что показывать в «Чатах»: личные — только с теми, кто есть в списке сотрудников (и не с собой),
+// группы — название свежее из списка групп (могли переименовать).
+function visibleConversations() {
+  return conversations.filter((c) => {
+    if (c.type === 'group') return true;
+    return c.id !== me.id && usersCache.some((u) => u.id === c.id);
+  });
+}
+function conversationTitle(c) {
+  if (c.type === 'group') { const g = groupsCache.find((x) => x.id === c.id); return g ? g.name : c.name; }
+  const u = usersCache.find((x) => x.id === c.id);
+  return u ? displayNameOf(u) : '';
+}
+
+function makeChatRow(c) {
+  const row = document.createElement('div');
+  row.className = 'row chat-row';
+  const title = conversationTitle(c);
+  const lead = c.type === 'group'
+    ? `<div class="badge-icon">${uiIcon('group')}</div>`
+    : `<div class="chat-lead"><div class="dot ${(presence[c.id] || {}).state || 'offline'}"></div></div>`;
+  row.innerHTML = `${lead}<div class="rt"><div class="chat-top"><span class="n">${escapeHtml(title)}</span><span class="chat-time">${escapeHtml(Chats.chatTime(c.last ? c.last.created_at : 0))}</span></div>`
+    + `<div class="chat-bottom"><span class="chat-preview">${escapeHtml(Chats.previewOf(c, me.id))}</span><span class="unread-badge"></span></div></div>`;
+  if (c.type === 'group') {
+    const g = groupsCache.find((x) => x.id === c.id) || { id: c.id, name: title };
+    row.dataset.gid = c.id;
+    row.title = title;
+    makeSelectable(row, `g:${c.id}`, () => desktop.openChat({ type: 'room', id: `group:${c.id}`, label: title, token, serverUrl }));
+    row.oncontextmenu = (e) => {
+      e.preventDefault();
+      uiContextMenu(e.clientX, e.clientY, [
+        { label: `Открыть: ${title}`, icon: 'send', onClick: () => desktop.openChat({ type: 'room', id: `group:${c.id}`, label: title, token, serverUrl }) },
+        { label: 'Управление группой…', icon: 'gear', onClick: () => openGroupModal({ mode: 'manage', group: g }) },
+      ]);
+    };
+    return row;
+  }
+  // Личная — та же строка сотрудника по сути: точка статуса, подсказка, меню (написать, файл, подключение
+  // к ПК), счётчик непрочитанного обновляются теми же функциями, что и в «Сотрудниках».
+  const u = usersCache.find((x) => x.id === c.id);
+  row.dataset.uid = c.id;
+  setUnreadBadge(row, unreadDmCounts[c.id] || 0);
+  applyReachability(row, u, presence[c.id] || { state: 'offline', hosts: [] });
+  return row;
+}
+
+function renderChats(list) {
+  const convs = visibleConversations();
+  if (!convs.length) {
+    const hint = document.createElement('div');
+    hint.className = 'empty-hint';
+    hint.textContent = 'Переписок пока нет. Найдите сотрудника в поиске или откройте «Сотрудники».';
+    list.appendChild(hint);
+    return;
+  }
+  convs.forEach((c) => list.appendChild(makeChatRow(c)));
+  const hint = document.createElement('div');
+  hint.className = 'chats-hint';
+  hint.textContent = 'Здесь те, с кем вы переписывались. Написать новому человеку — найдите его в поиске или откройте «Сотрудники».';
+  list.appendChild(hint);
+}
+// «14:32» вчерашнего сообщения после полуночи должно стать «Вчера» — раз в минуту смотрим, не сменился ли день.
+let chatsDay = new Date().toDateString();
+setInterval(() => {
+  const today = new Date().toDateString();
+  if (today === chatsDay) return;
+  chatsDay = today;
+  if (chatsMode() && !searchQuery) renderList();
+}, 60000);
 
 // Вторая строка под именем — только у тех, кто отошёл: «Отошёл · 12 мин». У остальных её нет
 // (пустая строка скрыта стилем), и список не разбухает.
@@ -1007,9 +1162,28 @@ function renderList() {
   // не учитывается и щелчком по заголовку не меняется). Группы во время поиска не показываются.
   const searching = !!searchQuery;
   const q = searchQuery.toLowerCase();
-  const allUsers = searching ? usersCache.filter(u => displayNameOf(u).toLowerCase().includes(q)) : usersCache;
+  let allUsers = searching ? usersCache.filter(u => displayNameOf(u).toLowerCase().includes(q)) : usersCache;
 
+  // «Чаты» без поиска — свои переписки; группы там же, отдельной секции групп нет.
+  if (!searching && chatsMode()) { renderChats(list); return; }
   if (!searching) renderGroupsSection(list);
+
+  // Поиск в «Чатах»: сначала найденные переписки (и группы), ниже — остальные найденные по отделам.
+  let foundChats = 0;
+  if (searching && chatsMode()) {
+    const found = visibleConversations().filter((c) => conversationTitle(c).toLowerCase().includes(q));
+    foundChats = found.length;
+    if (found.length) {
+      const header = document.createElement('div');
+      header.className = 'section in-search';
+      header.innerHTML = '<span class="stitle">Переписки</span>';
+      list.appendChild(header);
+      found.forEach((c) => list.appendChild(makeChatRow(c)));
+      const withChat = new Set(found.filter((c) => c.type === 'dm').map((c) => c.id));
+      allUsers = allUsers.filter((u) => !withChat.has(u.id));
+    }
+  }
+  if (searching && foundChats && !allUsers.length) return;
 
   if (searching && !allUsers.length) {
     const hint = document.createElement('div');
@@ -1277,6 +1451,7 @@ async function startApp() {
   try {
     await refreshUsers();
     await refreshGroups();
+    await refreshConversations();
     renderList();
     applyUnreadState(await desktop.getUnreadState()); // на случай, если что-то пришло, пока ростер ещё не слушал unread-state
     await seedMissedUnread();
