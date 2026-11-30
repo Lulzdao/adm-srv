@@ -118,3 +118,15 @@ test('ping: имя нашлось, но ПК не отвечает; имя не 
   assert.deepStrictEqual(parsePing(noName, 'no-such-pc'), { reply: false, ms: null, below: false, ip: null, resolved: false });
   assert.strictEqual(parsePing('', '10.0.0.9').ip, '10.0.0.9', 'адрес вместо имени — он и есть адрес');
 });
+
+test('ПК на Astra Linux: только пароль VNC, без плагина шифрования', () => {
+  const { linuxViewerArgs } = require('./remote');
+  const args = linuxViewerArgs('astra-pc', 5995, 'общий-пароль');
+  assert.deepStrictEqual(args.slice(0, 2), ['-connect', 'astra-pc:5995']);
+  assert.ok(!args.includes('-dsmplugin'), 'плагин SecureVNC x11vnc не понимает');
+  assert.ok(!args.includes('-user'), 'вход учёткой Windows там не нужен');
+  assert.deepStrictEqual(args.slice(-2), ['-password', 'общий-пароль']);
+  assert.throws(() => linuxViewerArgs('astra-pc', 5995, ''), /пароль/);
+  assert.throws(() => linuxViewerArgs('astra-pc', 5995, 'с"кавычкой'), /пароль/);
+  assert.throws(() => linuxViewerArgs('-evil', 5995, 'x'), /имя ПК/);
+});

@@ -1,0 +1,12 @@
+[Unit]
+Description=Iskra: remote access for IT support (x11vnc on port 5995)
+After=display-manager.service network-online.target
+
+[Service]
+ExecStart=/opt/Iskra/resources/linux/iskra-vnc.sh
+# Сеанс сменился (вход/выход сотрудника) — X перезапускается, x11vnc выходит; поднимаем снова.
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=graphical.target

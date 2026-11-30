@@ -85,6 +85,17 @@ function credentialArgs(user, password) {
   return ['-user', u, '-password', p];
 }
 
+// ПК сотрудника на Astra Linux: там x11vnc с общим паролем VNC (linux/iskra-vnc.sh), без плагина
+// шифрования UltraVNC и без входа учёткой Windows. Просмотрщику — только пароль; ключ -dsmplugin не
+// передаём: с ним просмотрщик ждёт шифрованного обмена, которого у x11vnc нет. Переподключение — как у
+// Windows (сеанс сотрудника сменился — x11vnc перезапускается).
+const LINUX_VIEWER_ARGS = ['-autoreconnect', '3', '-reconnectcounter', '60'];
+function linuxViewerArgs(host, port, password) {
+  const p = typeof password === 'string' ? password : '';
+  if (!p || p.length > 128 || CONTROL_RE.test(p)) throw new Error('недопустимый пароль');
+  return [...viewerArgs(host, port, LINUX_VIEWER_ARGS), '-password', p];
+}
+
 // Разбор вывода ping.exe для окна подключения: отвечает ли ПК и за сколько. Текст ping переведён на язык
 // Windows и выходит в кодировке консоли (866), поэтому опираемся только на непереводимое: «TTL=» есть
 // в каждой строке ответа на любом языке, время стоит перед ним («время<1мс TTL=128», «time=3ms TTL=128»),
@@ -100,4 +111,4 @@ function parsePing(output, host) {
   return { reply, ms: time ? Number(time[2]) : null, below: !!time && time[1] === '<', ip, resolved: reply || !!ip };
 }
 
-module.exports = { isRemoteHost, remoteHostsOf, viewerArgs, viewerCandidates, findViewer, launchViewer, defaultVncUser, credentialArgs, parsePing };
+module.exports = { isRemoteHost, remoteHostsOf, viewerArgs, linuxViewerArgs, viewerCandidates, findViewer, launchViewer, defaultVncUser, credentialArgs, parsePing };

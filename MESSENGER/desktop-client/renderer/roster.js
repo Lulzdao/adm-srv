@@ -41,7 +41,7 @@ function describeAuthFailure(d) {
   const адрес = d && d.url ? `\nАдрес сервера: ${d.url}` : '';
   switch (d && d.code) {
     case 'ca-missing-in-system':
-      return 'Сервер работает, но Windows на этом компьютере не доверяет его сертификату.\n'
+      return `Сервер работает, но ${desktop.buildTrack === 'linux' ? 'система' : 'Windows'} на этом компьютере не доверяет его сертификату.\n`
         + 'Не установлен корневой сертификат организации — администратору нужно добавить его в «Доверенные корневые центры сертификации».' + адрес;
     case 'cert-expired':
       return 'Срок действия сертификата сервера истёк.\nНужно выпустить новый сертификат — это делается на сервере.' + адрес;
@@ -210,6 +210,7 @@ async function resyncAfterReconnect() {
     await seedMissedUnread();
     refreshUsers().catch(() => {});
     refreshGroups().then(renderList).catch(() => {});
+    refreshConversations(); // пока не было связи, могли написать — «Чаты» перечитываем целиком
     refreshBroadcastPreview();
     const after = (await desktop.getUnreadState()).dms || {};
     const grew = Object.keys(after).filter((uid) => (after[uid] || 0) > (before[uid] || 0));
@@ -285,13 +286,21 @@ function connectWs() {
         body,
         msgId: data.id, // если отправитель удалит сообщение — закрыть уведомление и окно, открытое ради него
         openPayload: { type: data.room ? 'room' : 'dm', id: data.room || data.from_id, label, token, serverUrl },
+        muted: isChatMuted(Chats.keyOfMessage(data, me.id)), // уведомления чата выключены — только счётчик
       });
     }
+    // Настройки чата поменяли (здесь, в другом окне или на другом ПК) — перерисовать отметки и порядок.
+    if (data.type === 'chat-prefs' && data.chat) { applyChatPref(data.chat, data); return; }
     // Отправитель удалил сообщение: главный процесс убавит счётчик непрочитанных (unread — получатель,
     // то есть мы, его ещё не прочитал) и уберёт уведомление о нём, если оно ещё на экране.
     if (data.type === 'message_deleted' && data.from_id !== me.id) {
       desktop.messageDeleted({ id: data.id, from_id: data.from_id, unread: !!data.unread && data.to_id === me.id });
     }
+    // «Чаты»: новое сообщение (своё из окна чата — тоже) поднимает переписку наверх; исправленное или
+    // удалённое последнее — меняет подпись под именем.
+    if (data.type === 'message') noteChatMessage(data);
+    if (data.type === 'message_edited') noteChatEdit(data);
+    if (data.type === 'message_deleted') noteChatDelete(data);
     // Объявление удалили в панели — в строке «Объявления» могло стоять именно оно.
     if (data.type === 'broadcast_deleted') refreshBroadcastPreview();
     if (data.type === 'broadcast') {
@@ -311,7 +320,7 @@ function connectWs() {
     if (data.type === 'users-changed') { refreshUsers(); refreshMe(); }
     // Группу создали/переименовали/поменяли состав/удалили — у нас самих или у кого-то ещё —
     // перечитываем свой список групп (дёшево, групп мало) и перерисовываем сайдбар.
-    if (data.type === 'groups-changed') refreshGroups().then(renderList);
+    if (data.type === 'groups-changed') { refreshGroups().then(renderList); scheduleConversationsRefresh(); }
   };
   ws.onclose = () => {
     if (window.appShuttingDown) return; // выключается ПК — не переподключаемся и не показываем «нет связи»
@@ -381,8 +390,23 @@ document.querySelector('#capsHint span').innerHTML = uiIcon('capsLock');
 const BUILD_TRACK_LABEL = {
   win7: 'сборка для Windows 7 и 8.1',
   win10: 'сборка для Windows 10 и новее',
+  linux: 'сборка для Astra Linux',
   dev: 'запуск из исходников',
 };
+// На Linux подписи про Windows — не про эту систему.
+if (desktop.buildTrack === 'linux') {
+  const row = document.getElementById('ppNotifications') && document.getElementById('ppNotifications').closest('.pp-row');
+  const t = row && row.querySelector('.t');
+  if (t) t.textContent = 'Системные уведомления';
+  if (row) row.title = String(row.title || '').replace('уведомления Windows', 'уведомления системы');
+  for (const id of ['ppAutoStart', 'ppStartMinimized']) {
+    const r = document.getElementById(id) && document.getElementById(id).closest('.pp-row');
+    if (!r) continue;
+    const s = r.querySelector('.t');
+    if (s) s.textContent = s.textContent.replace('при входе в Windows', 'при входе в систему');
+    r.title = String(r.title || '').replace(/в Windows/g, 'в систему');
+  }
+}
 desktop.getAppInfo().then(({ version, track, electron }) => {
   const label = BUILD_TRACK_LABEL[track] || track;
   document.getElementById('ppAbout').textContent = `Искра ${version} · ${label} · Electron ${electron}`;
@@ -539,9 +563,11 @@ function paintRangeFill(range) {
 // рядом, больше нет.
 function hideHistoryRowUp() {
   document.getElementById('historyRow').classList.add('hidden-up');
+  document.getElementById('modeSwitch').classList.add('hidden-up'); // и переключатель «Чаты / Сотрудники» под ними
 }
 function showHistoryRow() {
   document.getElementById('historyRow').classList.remove('hidden-up');
+  document.getElementById('modeSwitch').classList.remove('hidden-up');
 }
 
 function toggleProfilePanel() {
@@ -629,6 +655,23 @@ function toggleDept(key) {
     section.title = deptSectionTitle(change.collapsed, section.dataset.broadcast === '1');
     animateDeptRows(rows, change.collapsed);
   }
+  refreshDeptPeeks();
+}
+
+// Свёрнутый отдел не прячет тех, от кого есть непрочитанное: они видны под заголовком (.dept-peek
+// сразу после .dept-rows), пока сообщение не прочитано или отдел не развернули. Иначе о
+// сообщении от человека из свёрнутого отдела не узнать, пока сам не наткнёшься.
+function refreshDeptPeeks() {
+  document.querySelectorAll('#list .dept-peek').forEach((peek) => {
+    const key = peek.dataset.dept;
+    const want = Depts.isCollapsed(deptState, key)
+      ? usersCache.filter((u) => u.id !== me.id && departmentKeysOf(u).includes(key) && (unreadDmCounts[u.id] || 0) > 0)
+      : [];
+    const have = [...peek.children].map((r) => r.dataset.uid).join(',');
+    // Пересобираем, только если состав сменился: иначе строка под курсором моргала бы (см. updatePresenceOnly)
+    if (have === want.map((u) => String(u.id)).join(',')) return;
+    peek.replaceChildren(...want.map(makeUserRow));
+  });
 }
 function deptSectionTitle(collapsed, canBroadcast) {
   return (collapsed ? 'Показать сотрудников отдела' : 'Скрыть сотрудников отдела') + (canBroadcast ? ' · ПКМ — написать всему отделу' : '');
@@ -676,10 +719,18 @@ function applyReachability(row, u, p) {
       { label: `Написать: ${chatPayload.label}`, icon: 'send', onClick: () => desktop.openChat(chatPayload) },
       { label: 'Отправить файл…', icon: 'attach', onClick: () => desktop.sendFileTo(chatPayload) },
     ] : [];
+    items.push(...chatPrefItems(`u:${u.id}`)); // закрепить, выключить уведомления
     // Администратору — подключение к ПК сотрудника через UltraVNC, по пункту на каждый его ПК. Имя
     // в пункте целиком: его сообщает клиент сотрудника, и администратор должен видеть, куда идёт.
     if (me.can_admin) {
+      const linuxHosts = new Set(p.linuxHosts || []);
       for (const host of remoteHostsOf(p.hosts).concat(lastHosts)) {
+        if (linuxHosts.has(host)) {
+          // ПК на Astra Linux: общий пароль VNC вместо учётки Windows (см. connectToLinuxPc)
+          items.push({ label: `Подключиться к ПК: ${host} (Astra Linux)`, icon: 'monitor', onClick: () => connectToLinuxPc(host) });
+          if (vncLinuxSaved) items.push({ label: 'Подключиться с другим паролем…', icon: 'monitor', onClick: () => connectToLinuxPc(host, true) });
+          continue;
+        }
         items.push({ label: `Подключиться к ПК: ${host}`, icon: 'monitor', onClick: () => connectToPc(host) });
         // Пароль запомнен — подключение идёт без вопросов; войти иначе (другой логин, сменился пароль) — отсюда.
         if (vncLoginSaved) items.push({ label: 'Подключиться под другой учёткой…', icon: 'monitor', onClick: () => connectToPc(host, true) });
@@ -700,6 +751,24 @@ function remoteHostsOf(hosts) {
 // вводится здесь — просмотрщик получает оба и подключается без своего окна входа (см. remote-connect
 // в main.js). Пароль хранит главный процесс и только в памяти; сюда он не возвращается.
 let vncLoginSaved = false;
+let vncLinuxSaved = false;
+
+// ПК сотрудника на Astra Linux: там x11vnc с общим паролем VNC (его задаёт администратор в
+// /etc/iskra/vnc-password на ПК, см. linux/iskra-vnc.sh). Учётка Windows не нужна — только пароль.
+// Сотрудник видит окно «Разрешить?», без ответа через 10 с подключение разрешается.
+async function connectToLinuxPc(host, askAgain = false) {
+  let res;
+  if (vncLinuxSaved && !askAgain) {
+    res = await desktop.remoteConnect(host, { linux: true, useSaved: true });
+  } else {
+    const login = await askVncLogin(host, '', { linux: true });
+    if (!login) return;
+    res = await desktop.remoteConnect(host, { linux: true, password: login.password, remember: login.remember });
+    if (res.ok) vncLinuxSaved = login.remember;
+  }
+  if (!res.ok) uiAlert(res.error, 'Подключение к ПК');
+}
+
 async function connectToPc(host, askAgain = false) {
   const info = await desktop.remoteLoginInfo();
   let res;
@@ -747,7 +816,8 @@ function probeHtml(r) {
     + (hint ? `<div style="color:var(--muted); margin-top:2px">${escapeHtml(hint)}</div>` : '');
 }
 
-function askVncLogin(host, user) {
+function askVncLogin(host, user, opts = {}) {
+  const linux = !!opts.linux;
   return new Promise((resolve) => {
     const field = 'width:100%; padding:9px 11px; margin:4px 0 10px; background:var(--panel-2); border:1px solid var(--border); border-radius:8px; color:var(--text); font-size:13px; font-family:inherit;';
     const overlay = document.createElement('div');
@@ -757,14 +827,16 @@ function askVncLogin(host, user) {
     box.innerHTML = `
       <div class="ui-modal-title">Подключение к ${escapeHtml(host)}</div>
       <div id="vncProbe" title="Щёлкните, чтобы проверить ещё раз" style="font-size:12.5px; line-height:1.6; margin:-2px 0 10px; padding:7px 10px; background:var(--panel-2); border-radius:8px; cursor:pointer"></div>
-      <div class="ui-modal-msg" style="margin-bottom:10px">Учётная запись Windows для входа в UltraVNC.</div>
-      <label style="font-size:12px; color:var(--muted)">Логин</label>
-      <input id="vncUser" style="${field}" spellcheck="false" autocomplete="off">
+      <div class="ui-modal-msg" style="margin-bottom:10px">${linux
+        ? 'ПК на Astra Linux. Пароль удалённого доступа (общий, из /etc/iskra/vnc-password на ПК). Сотрудник увидит запрос на подключение.'
+        : 'Учётная запись Windows для входа в UltraVNC.'}</div>
+      <div style="${linux ? 'display:none' : ''}"><label style="font-size:12px; color:var(--muted)">Логин</label>
+      <input id="vncUser" style="${field}" spellcheck="false" autocomplete="off"></div>
       <label style="font-size:12px; color:var(--muted)">Пароль</label>
       <input id="vncPass" type="password" style="${field}" autocomplete="off">
       <label style="display:flex; align-items:center; gap:7px; font-size:12.5px; margin:2px 0 10px; cursor:pointer">
         <input id="vncRemember" type="checkbox"> Помнить пароль до выхода из «Искры»</label>
-      <div style="font-size:11.5px; color:var(--muted); margin:0 0 14px">Домен недоступен — войдите локальным администратором этого ПК: ${escapeHtml(host)}\\имя</div>
+      <div style="font-size:11.5px; color:var(--muted); margin:0 0 14px;${linux ? ' display:none' : ''}">Домен недоступен — войдите локальным администратором этого ПК: ${escapeHtml(host)}\\имя</div>
       <div class="ui-modal-actions">
         <button class="ui-btn-ghost" id="vncCancel">Отмена</button>
         <button class="ui-btn-primary" id="vncOk">Подключиться</button>
@@ -781,10 +853,10 @@ function askVncLogin(host, user) {
     const userEl = box.querySelector('#vncUser');
     const passEl = box.querySelector('#vncPass');
     userEl.value = user || '';
-    (userEl.value ? passEl : userEl).focus();
+    (userEl.value || linux ? passEl : userEl).focus();
     const close = (val) => { passEl.value = ''; overlay.remove(); resolve(val); };
     const ok = () => {
-      if (!userEl.value.trim()) { userEl.focus(); return; }
+      if (!linux && !userEl.value.trim()) { userEl.focus(); return; }
       if (!passEl.value) { passEl.focus(); return; }
       close({ user: userEl.value.trim(), password: passEl.value, remember: box.querySelector('#vncRemember').checked });
     };
@@ -811,8 +883,196 @@ function applyUnreadState(state) {
     setUnreadBadge(row, unreadDmCounts[row.dataset.uid] || 0);
   });
   setUnreadBadge(document.getElementById('historyRow'), unreadBroadcastCount);
+  refreshDeptPeeks();
+  paintChatsBadge();
 }
 desktop.onUnreadState(applyUnreadState);
+
+// ---------- Переключатель «Чаты / Сотрудники» ----------
+// «Чаты» — только свои переписки (личные и группы), сверху — где писали последним, как в обычных
+// мессенджерах; «Сотрудники» — весь список по отделам, как было всегда. Выбор запоминается.
+// Данные «Чатов» — с сервера (GET /api/conversations, сервер 1.1.34+), дальше их ведут живые
+// WS-события (noteChatMessage и соседи); подписи и порядок — renderer/chats.js.
+// Старый сервер (404) — переключателя нет, только «Сотрудники».
+let listMode = localStorage.getItem('rosterMode') === 'staff' ? 'staff' : 'chats';
+let conversations = null; // null — «Чаты» недоступны (сервер ещё не ответил или он старый)
+
+const chatsMode = () => listMode === 'chats' && !!conversations;
+
+// ---------- Настройки чата: выключить уведомления, закрепить наверху (сервер 1.1.35+, chat_prefs) ----------
+// Ключ — 'u:<id собеседника>' или 'g:<id группы>'. Приходят вместе с /api/conversations, меняются через
+// PUT /api/chat-prefs; о смене (и с другого ПК) сервер сообщает событием chat-prefs.
+let chatPrefs = {}; // { 'u:5': { muted, pinned_at } }
+const isChatMuted = (key) => !!(key && chatPrefs[key] && chatPrefs[key].muted);
+const isChatPinned = (key) => !!(key && chatPrefs[key] && chatPrefs[key].pinned_at);
+
+function applyChatPref(key, pref) {
+  if (pref.muted || pref.pinned_at) chatPrefs[key] = { muted: !!pref.muted, pinned_at: pref.pinned_at || null };
+  else delete chatPrefs[key];
+  paintChatsBadge();
+  renderList(); // отметки — и в «Чатах», и в «Сотрудниках»; порядок — в «Чатах»
+}
+async function setChatPref(key, patch) {
+  try {
+    const res = await api('/api/chat-prefs', { method: 'PUT', body: JSON.stringify({ chat: key, ...patch }) });
+    applyChatPref(key, res);
+  } catch (e) { uiAlert(e.message, 'Не удалось сохранить настройку чата'); }
+}
+// Пункты меню строки (личной или группы) — в обоих режимах. Старый сервер — пунктов нет.
+function chatPrefItems(key) {
+  if (!conversations) return [];
+  const pinned = isChatPinned(key);
+  const muted = isChatMuted(key);
+  return [
+    { label: pinned ? 'Открепить' : 'Закрепить наверху', icon: 'pin', onClick: () => setChatPref(key, { pinned: !pinned }) },
+    { label: muted ? 'Включить уведомления' : 'Выключить уведомления', icon: muted ? 'bell' : 'bellOff', onClick: () => setChatPref(key, { muted: !muted }) },
+  ];
+}
+
+function setListMode(next) {
+  if (next === listMode) return;
+  listMode = next;
+  try { localStorage.setItem('rosterMode', next); } catch { /* не запомнится — не беда */ }
+  paintModeSwitch();
+  renderList();
+  document.getElementById('list').scrollTop = 0;
+}
+function paintModeSwitch() {
+  const sw = document.getElementById('modeSwitch');
+  sw.hidden = !conversations;
+  const current = chatsMode() ? 'chats' : 'staff';
+  sw.querySelectorAll('button[data-mode]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.mode === current);
+    b.setAttribute('aria-selected', String(b.dataset.mode === current));
+  });
+  document.getElementById('searchInput').placeholder = current === 'chats' ? 'Найти чат или человека' : 'Найти сотрудника';
+}
+// На «Чатах» — сколько всего непрочитанных личных: видно и тогда, когда открыты «Сотрудники».
+function paintChatsBadge() {
+  const badge = document.getElementById('modeChatsBadge');
+  // Без чатов с выключенными уведомлениями: у них счётчик есть только в самой строке (серый).
+  const total = Object.entries(unreadDmCounts).filter(([uid]) => !isChatMuted(`u:${uid}`)).reduce((s, [, n]) => s + (Number(n) || 0), 0);
+  badge.textContent = total > 99 ? '99+' : String(total);
+  badge.classList.toggle('on', total > 0);
+}
+document.querySelectorAll('#modeSwitch button[data-mode]').forEach((b) => {
+  b.querySelector('.ms-icon').innerHTML = uiIcon(b.querySelector('.ms-icon').dataset.icon);
+  b.onclick = () => setListMode(b.dataset.mode);
+});
+paintModeSwitch();
+
+async function refreshConversations() {
+  let res;
+  try { res = await fetch(serverUrl + '/api/conversations', { headers: { Authorization: 'Bearer ' + token } }); } catch { return; }
+  if (res.status === 404) { conversations = null; paintModeSwitch(); renderList(); return; } // старый сервер
+  if (!res.ok) return;
+  let json;
+  try { json = await res.json(); conversations = Chats.fromServer(json); } catch { return; }
+  const prefsBefore = JSON.stringify(chatPrefs);
+  chatPrefs = (json && json.prefs) || {};
+  paintModeSwitch();
+  paintChatsBadge();
+  // Настройки чатов видны и в «Сотрудниках» (серый счётчик) — там перерисовываем, только если они поменялись.
+  if (chatsMode() || JSON.stringify(chatPrefs) !== prefsBefore) renderList();
+}
+// Несколько событий подряд (удалили сообщение, поменяли группу) — один запрос.
+let conversationsTimer = null;
+function scheduleConversationsRefresh() {
+  clearTimeout(conversationsTimer);
+  conversationsTimer = setTimeout(refreshConversations, 400);
+}
+// Перерисовка — только когда «Чаты» на экране: в «Сотрудниках» список и так тот же.
+function rerenderChats() { if (chatsMode()) renderList(); }
+
+function noteChatMessage(data) {
+  if (!conversations) return;
+  const next = Chats.applyMessage(conversations, data, me.id);
+  if (next) { conversations = next; rerenderChats(); }
+  else if (data.room && /^group:\d+$/.test(data.room)) scheduleConversationsRefresh(); // группы ещё нет в списке
+}
+function noteChatEdit(data) {
+  if (!conversations) return;
+  const next = Chats.applyEdit(conversations, data);
+  if (next) { conversations = next; rerenderChats(); }
+}
+function noteChatDelete(data) {
+  // Удалили последнее — подпись должна стать предыдущим сообщением, его знает только сервер.
+  if (conversations && conversations.some((c) => c.last && c.last.id === data.id)) scheduleConversationsRefresh();
+}
+
+// Что показывать в «Чатах»: личные — только с теми, кто есть в списке сотрудников (и не с собой),
+// группы — название свежее из списка групп (могли переименовать).
+function visibleConversations() {
+  return Chats.order(conversations, chatPrefs).filter((c) => {
+    if (c.type === 'group') return true;
+    return c.id !== me.id && usersCache.some((u) => u.id === c.id);
+  });
+}
+function conversationTitle(c) {
+  if (c.type === 'group') { const g = groupsCache.find((x) => x.id === c.id); return g ? g.name : c.name; }
+  const u = usersCache.find((x) => x.id === c.id);
+  return u ? displayNameOf(u) : '';
+}
+
+function makeChatRow(c) {
+  const row = document.createElement('div');
+  row.className = 'row chat-row' + (isChatMuted(c.key) ? ' muted' : '');
+  const title = conversationTitle(c);
+  // Отметки справа от имени: закреплён, уведомления выключены.
+  const flags = (isChatPinned(c.key) ? `<span class="chat-flag" title="Закреплён наверху">${uiIcon('pin')}</span>` : '')
+    + (isChatMuted(c.key) ? `<span class="chat-flag" title="Уведомления выключены">${uiIcon('bellOff')}</span>` : '');
+  const lead = c.type === 'group'
+    ? `<div class="badge-icon">${uiIcon('group')}</div>`
+    : `<div class="chat-lead"><div class="dot ${(presence[c.id] || {}).state || 'offline'}"></div></div>`;
+  row.innerHTML = `${lead}<div class="rt"><div class="chat-top"><span class="n">${escapeHtml(title)}</span>${flags}<span class="chat-time">${escapeHtml(Chats.chatTime(c.last ? c.last.created_at : 0))}</span></div>`
+    + `<div class="chat-bottom"><span class="chat-preview">${escapeHtml(Chats.previewOf(c, me.id))}</span><span class="unread-badge"></span></div></div>`;
+  if (c.type === 'group') {
+    const g = groupsCache.find((x) => x.id === c.id) || { id: c.id, name: title };
+    row.dataset.gid = c.id;
+    row.title = title;
+    makeSelectable(row, `g:${c.id}`, () => desktop.openChat({ type: 'room', id: `group:${c.id}`, label: title, token, serverUrl }));
+    row.oncontextmenu = (e) => {
+      e.preventDefault();
+      uiContextMenu(e.clientX, e.clientY, [
+        { label: `Открыть: ${title}`, icon: 'send', onClick: () => desktop.openChat({ type: 'room', id: `group:${c.id}`, label: title, token, serverUrl }) },
+        { label: 'Управление группой…', icon: 'gear', onClick: () => openGroupModal({ mode: 'manage', group: g }) },
+        ...chatPrefItems(c.key),
+      ]);
+    };
+    return row;
+  }
+  // Личная — та же строка сотрудника по сути: точка статуса, подсказка, меню (написать, файл, подключение
+  // к ПК), счётчик непрочитанного обновляются теми же функциями, что и в «Сотрудниках».
+  const u = usersCache.find((x) => x.id === c.id);
+  row.dataset.uid = c.id;
+  setUnreadBadge(row, unreadDmCounts[c.id] || 0);
+  applyReachability(row, u, presence[c.id] || { state: 'offline', hosts: [] });
+  return row;
+}
+
+function renderChats(list) {
+  const convs = visibleConversations();
+  if (!convs.length) {
+    const hint = document.createElement('div');
+    hint.className = 'empty-hint';
+    hint.textContent = 'Переписок пока нет. Найдите сотрудника в поиске или откройте «Сотрудники».';
+    list.appendChild(hint);
+    return;
+  }
+  convs.forEach((c) => list.appendChild(makeChatRow(c)));
+  const hint = document.createElement('div');
+  hint.className = 'chats-hint';
+  hint.textContent = 'Здесь те, с кем вы переписывались. Написать новому человеку — найдите его в поиске или откройте «Сотрудники».';
+  list.appendChild(hint);
+}
+// «14:32» вчерашнего сообщения после полуночи должно стать «Вчера» — раз в минуту смотрим, не сменился ли день.
+let chatsDay = new Date().toDateString();
+setInterval(() => {
+  const today = new Date().toDateString();
+  if (today === chatsDay) return;
+  chatsDay = today;
+  if (chatsMode() && !searchQuery) renderList();
+}, 60000);
 
 // Вторая строка под именем — только у тех, кто отошёл: «Отошёл · 12 мин». У остальных её нет
 // (пустая строка скрыта стилем), и список не разбухает.
@@ -856,6 +1116,7 @@ function makeUserRow(u) {
   const row = document.createElement('div');
   row.className = 'row' + (isMe ? ' is-me' : '');
   row.dataset.uid = u.id; // нужно для точечного обновления статуса без пересборки всего списка
+  if (isChatMuted(`u:${u.id}`)) row.classList.add('muted');
   row.innerHTML = `<div class="dot ${p.state}"></div><div class="rt"><div class="n">${escapeHtml(name)}${isMe ? ' <span class="me-tag">это вы</span>' : ''}</div><div class="sub">${escapeHtml(presenceSub(p))}</div></div><span class="unread-badge"></span>`;
   if (!isMe) setUnreadBadge(row, unreadDmCounts[u.id] || 0);
   if (isMe) {
@@ -916,6 +1177,15 @@ function makeGroupRow(g) {
   row.innerHTML = `<div class="badge-icon">${uiIcon('group')}</div><div class="n">${escapeHtml(g.name)}</div><button type="button" class="group-manage-btn" title="Управление группой">${uiIcon('gear')}</button><span class="gcount" title="Участников">${g.member_count || ''}</span><span class="unread-badge"></span>`;
   makeSelectable(row, `g:${g.id}`, () => desktop.openChat({ type: 'room', id: `group:${g.id}`, label: g.name, token, serverUrl }));
   row.querySelector('.group-manage-btn').onclick = (e) => { e.stopPropagation(); openGroupModal({ mode: 'manage', group: g }); };
+  if (isChatMuted(`g:${g.id}`)) row.classList.add('muted');
+  row.oncontextmenu = (e) => {
+    e.preventDefault();
+    uiContextMenu(e.clientX, e.clientY, [
+      { label: `Открыть: ${g.name}`, icon: 'send', onClick: () => desktop.openChat({ type: 'room', id: `group:${g.id}`, label: g.name, token, serverUrl }) },
+      { label: 'Управление группой…', icon: 'gear', onClick: () => openGroupModal({ mode: 'manage', group: g }) },
+      ...chatPrefItems(`g:${g.id}`),
+    ]);
+  };
   return row;
 }
 
@@ -942,24 +1212,38 @@ function renderList() {
   const list = document.getElementById('list');
   list.innerHTML = '';
 
-  const allUsers = usersCache;
+  // Поиск — те же отделы, что в общем списке, но только с найденными и все развёрнуты (свёрнутость
+  // не учитывается и щелчком по заголовку не меняется). Группы во время поиска не показываются.
+  const searching = !!searchQuery;
+  const q = searchQuery.toLowerCase();
+  let allUsers = searching ? usersCache.filter(u => displayNameOf(u).toLowerCase().includes(q)) : usersCache;
 
-  // Группы — своя секция над отделами, без учёта поискового запроса (во время поиска ищем только
-  // среди людей — секция скрывается вместе с обычной группировкой по отделам, см. ниже).
-  if (!searchQuery) renderGroupsSection(list);
+  // «Чаты» без поиска — свои переписки; группы там же, отдельной секции групп нет.
+  if (!searching && chatsMode()) { renderChats(list); return; }
+  if (!searching) renderGroupsSection(list);
 
-  // Поиск — плоский список без группировки по отделам, без учёта свёрнутости
-  if (searchQuery) {
-    const q = searchQuery.toLowerCase();
-    const found = allUsers.filter(u => displayNameOf(u).toLowerCase().includes(q));
-    if (!found.length) {
-      const hint = document.createElement('div');
-      hint.className = 'empty-hint';
-      hint.textContent = 'Никого не найдено';
-      list.appendChild(hint);
-    } else {
-      found.forEach(u => list.appendChild(makeUserRow(u)));
+  // Поиск в «Чатах»: сначала найденные переписки (и группы), ниже — остальные найденные по отделам.
+  let foundChats = 0;
+  if (searching && chatsMode()) {
+    const found = visibleConversations().filter((c) => conversationTitle(c).toLowerCase().includes(q));
+    foundChats = found.length;
+    if (found.length) {
+      const header = document.createElement('div');
+      header.className = 'section in-search';
+      header.innerHTML = '<span class="stitle">Переписки</span>';
+      list.appendChild(header);
+      found.forEach((c) => list.appendChild(makeChatRow(c)));
+      const withChat = new Set(found.filter((c) => c.type === 'dm').map((c) => c.id));
+      allUsers = allUsers.filter((u) => !withChat.has(u.id));
     }
+  }
+  if (searching && foundChats && !allUsers.length) return;
+
+  if (searching && !allUsers.length) {
+    const hint = document.createElement('div');
+    hint.className = 'empty-hint';
+    hint.textContent = 'Никого не найдено';
+    list.appendChild(hint);
     return;
   }
 
@@ -989,12 +1273,14 @@ function renderList() {
 
   for (const key of orderedKeys) {
     const users = groups.get(key);
-    const collapsed = Depts.isCollapsed(deptState, key);
+    const collapsed = !searching && Depts.isCollapsed(deptState, key);
     const section = document.createElement('div');
-    section.className = 'section' + (collapsed ? ' collapsed' : '');
+    section.className = 'section' + (collapsed ? ' collapsed' : '') + (searching ? ' in-search' : '');
     section.dataset.dept = key;
-    section.innerHTML = `<span class="chev">${uiIcon('chevron')}</span><span class="stitle">${escapeHtml(key)}</span><span class="scount">${deptOnlineCount(users)}</span>`;
-    section.onclick = () => toggleDept(key);
+    // «в сети из всех» — по всему отделу, и в поиске тоже (так же считает updatePresenceOnly)
+    const deptAll = searching ? usersCache.filter(u => departmentKeysOf(u).includes(key)) : users;
+    section.innerHTML = `<span class="chev">${uiIcon('chevron')}</span><span class="stitle">${escapeHtml(key)}</span><span class="scount">${deptOnlineCount(deptAll)}</span>`;
+    if (!searching) section.onclick = () => toggleDept(key);
     // ПКМ по отделу — «Сообщение всему отделу». У псевдо-отдела "Без отдела" адресатов нет как
     // группы, поэтому меню там не появляется вовсе, а не появляется неработающим.
     const dept = deptsCache.find((d) => d.name === key);
@@ -1012,7 +1298,7 @@ function renderList() {
       };
       section.dataset.broadcast = '1';
     }
-    section.title = deptSectionTitle(collapsed, !!canWriteDept);
+    section.title = searching ? '' : deptSectionTitle(collapsed, !!canWriteDept);
     list.appendChild(section);
 
     const rowsWrap = document.createElement('div');
@@ -1020,7 +1306,14 @@ function renderList() {
     if (collapsed) rowsWrap.style.maxHeight = '0px'; // сразу схлопнуто, без анимации при первой отрисовке
     users.forEach(u => rowsWrap.appendChild(makeUserRow(u)));
     list.appendChild(rowsWrap);
+    if (searching) continue; // в поиске отделы развёрнуты — подсматривать некуда
+
+    const peek = document.createElement('div');
+    peek.className = 'dept-peek';
+    peek.dataset.dept = key;
+    list.appendChild(peek);
   }
+  refreshDeptPeeks();
 }
 
 let deptOrderCache = []; // имена отделов в порядке, заданном на сервере (стрелками ↑↓ в веб-панели)
@@ -1212,6 +1505,7 @@ async function startApp() {
   try {
     await refreshUsers();
     await refreshGroups();
+    await refreshConversations();
     renderList();
     applyUnreadState(await desktop.getUnreadState()); // на случай, если что-то пришло, пока ростер ещё не слушал unread-state
     await seedMissedUnread();

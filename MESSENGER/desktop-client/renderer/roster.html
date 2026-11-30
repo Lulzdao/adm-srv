@@ -150,12 +150,19 @@
     <div class="hr-text"><div class="hr-top"><span class="n">Объявления</span><span class="hr-time" id="historyRowTime"></span></div><div class="hr-preview" id="historyRowPreview"></div></div>
     <span class="unread-badge" id="historyRowBadge"></span>
   </div>
+  <!-- «Чаты» — только свои переписки, «Сотрудники» — весь список по отделам (roster.js, setListMode).
+       Скрыт, пока сервер не ответил на /api/conversations (старый сервер — только «Сотрудники»). -->
+  <div id="modeSwitch" role="tablist" aria-label="Что показывать в списке" hidden>
+    <button type="button" role="tab" data-mode="chats"><span class="ms-icon" data-icon="chat"></span><span>Чаты</span><span class="ms-badge" id="modeChatsBadge"></span></button>
+    <button type="button" role="tab" data-mode="staff"><span class="ms-icon" data-icon="group"></span><span>Сотрудники</span></button>
+  </div>
   <div id="list"></div>
 </div>
 
 <script src="ui-kit.js"></script>
 <script src="outbox.js"></script>
 <script src="depts.js"></script>
+<script src="chats.js"></script>
 <script src="group-modal.js"></script>
 <script src="roster.js"></script>
 </body>

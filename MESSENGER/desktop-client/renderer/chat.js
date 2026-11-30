@@ -1072,6 +1072,26 @@ function focusComposer() {
 }
 window.addEventListener('focus', focusComposer);
 focusComposer();
+// Начал печатать, а курсор не в поле ввода — буква уходит в поле (как в Telegram). Щелчок по ленте,
+// по кнопке или по заголовку окна забирает фокус с поля, и раньше набранное пропадало, пока человек
+// не щёлкнет в само поле (жалоба 2026-11-27). Фокус переводится в обработчике keydown — Chromium
+// отдаёт этот же символ уже полю. Ctrl+V — так же: вставка текста попадёт в поле, файлы откроют
+// окно отправки, как и раньше (обработчик paste ниже). Не трогаем: другое поле ввода (поиск,
+// подпись к файлу), открытые окна поверх чата, панель истории, сочетания с Ctrl/Alt, пробел на
+// кнопке (он её нажимает).
+function isEditableEl(el) { return !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)); }
+document.addEventListener('keydown', (e) => {
+  if (e.defaultPrevented || e.isComposing || textEl.disabled) return;
+  const active = document.activeElement;
+  if (active === textEl || isEditableEl(active)) return;
+  const printable = e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey;
+  const paste = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === 'KeyV';
+  if (!printable && !paste) return;
+  if (e.key === ' ' && active && active.closest && active.closest('button, a, [role="button"]')) return;
+  if (document.querySelector('.ui-modal-overlay, .img-viewer, .quick-react-popup')) return;
+  if (document.getElementById('historyPanel').classList.contains('visible')) return;
+  textEl.focus();
+});
 textEl.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
   if (e.key === 'Escape' && editingId) { e.preventDefault(); cancelEdit(); return; }

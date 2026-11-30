@@ -108,6 +108,40 @@ body:has(#auth) #wcMax { display: none; }
 .row .unread-badge, #historyRow .unread-badge { min-width: 32px; height: 20px; border-radius: 10px; padding: 0 6px; margin-left: 0; font-size: 11px; color: var(--accent-ink); }
 /* Группы: плитка со значком, справа — число участников. */
 #list .row[data-gid] { padding: 7px 8px; gap: 11px; }
+
+/* ===================== Переключатель «Чаты / Сотрудники» и строки переписок ===================== */
+#modeSwitch { margin: 6px 10px 0; flex-shrink: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 3px; border-radius: var(--radius-m); background: var(--panel-2);
+  overflow: hidden; max-height: 42px; transition: opacity .15s ease, transform .2s ease, max-height .2s ease, margin .2s ease, padding .2s ease; }
+#modeSwitch[hidden] { display: none; }
+/* Прячется вместе с «Объявлениями» — при поиске и открытых настройках (hideHistoryRowUp). */
+#modeSwitch.hidden-up { opacity: 0; pointer-events: none; transform: translateY(-14px); max-height: 0; margin-top: 0; padding-top: 0; padding-bottom: 0; }
+#modeSwitch button { height: 30px; border: none; border-radius: 8px; background: transparent; color: var(--muted); font-family: inherit; font-size: 12.5px; font-weight: 500;
+  display: flex; align-items: center; justify-content: center; gap: 6px; cursor: pointer; transition: background .12s, color .12s; }
+#modeSwitch button:hover { color: var(--text); }
+#modeSwitch button.active { background: var(--panel); color: var(--text); font-weight: 600; box-shadow: 0 0 0 1px var(--border), 0 1px 2px rgba(0, 0, 0, .08); }
+#modeSwitch .ms-icon { display: flex; }
+#modeSwitch .ms-icon svg { width: 14px; height: 14px; }
+#modeSwitch .ms-badge { display: none; min-width: 18px; height: 16px; padding: 0 5px; box-sizing: border-box; border-radius: 8px; background: var(--accent); color: var(--accent-ink);
+  font-size: 10px; font-weight: 700; align-items: center; justify-content: center; }
+#modeSwitch .ms-badge.on { display: flex; }
+
+/* Строка переписки: слева точка статуса (или значок группы), имя и время, ниже — начало последнего сообщения. */
+#list .chat-row { padding: 8px; gap: 10px; }
+.chat-row .chat-lead { width: 30px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
+#list .chat-row .chat-lead .dot { margin: 0; }
+.chat-row .chat-top, .chat-row .chat-bottom { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.chat-row .chat-bottom { margin-top: 2px; min-height: 16px; }
+.chat-row .n { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-row .chat-time { font-size: 10.5px; color: var(--muted); flex-shrink: 0; }
+.chat-row .chat-preview { flex: 1; min-width: 0; font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-row.unread .n { font-weight: 600; }
+.chat-row.unread .chat-time { color: var(--accent); font-weight: 600; }
+/* Закреплён / уведомления выключены — значки после имени; у «тихого» чата счётчик серый. */
+.chat-row .chat-flag { display: flex; flex-shrink: 0; color: var(--muted); margin-left: -4px; }
+.chat-row .chat-flag svg { width: 12px; height: 12px; }
+.row.muted .unread-badge { background: var(--offline); color: var(--bg); }
+.chat-row.muted.unread .chat-time { color: var(--muted); }
+.chats-hint { padding: 14px 16px 4px; text-align: center; color: var(--muted); font-size: 11px; line-height: 1.45; }
 .badge-icon { width: 30px; height: 30px; border-radius: 10px; background: var(--panel-2); color: var(--accent); }
 .row .gcount { font-size: 11px; color: var(--muted); flex-shrink: 0; }
 .row .gcount:empty { display: none; }
@@ -267,7 +301,12 @@ mark.hl { background: var(--accent-a35); color: var(--text); padding: 0 2px; }
 .msg .file.downloading .fi, .msg .file.done .fi { width: 34px; height: 34px; }
 .msg .file.downloading .fi .fi-progress .ring-bg { stroke: var(--accent-ink); opacity: .25; }
 .msg .file.downloading .fi .fi-progress .ring-bar { stroke: var(--accent-ink); }
-.msg .file.downloading .fi .fi-pct { color: var(--accent-ink); }
+.msg .file.downloading .fi .fi-pct { color: var(--accent-ink); font-size: 8px; }
+/* Кольцо хода скачивания: правило выше (.fi svg — 17px) задевало и его — кольцо выходило мелким и
+   прижатым к левому верхнему углу места под него (24px), «криво». Кольцу — своё место по центру
+   значка и свой размер. */
+.msg .file.downloading .fi .fi-progress { width: 26px; height: 26px; }
+.msg .file.downloading .fi .fi-progress svg { width: 26px; height: 26px; }
 .msg .file.done .fi .fi-check { background: none; color: var(--accent-ink); }
 .msg .file.file-deleted .fi { background: var(--panel-3); color: var(--muted); }
 .msg .files-time { padding: 4px 6px 0; margin: 0; font-size: 10px; }

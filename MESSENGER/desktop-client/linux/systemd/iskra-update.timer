@@ -1,0 +1,13 @@
+[Unit]
+Description=Iskra: update check at 8:30 and 13:00
+
+[Timer]
+OnCalendar=*-*-* 08:30:00
+OnCalendar=*-*-* 13:00:00
+# Чтобы все ПК не пошли за пакетом в одну секунду; выключенный в это время ПК проверит при включении.
+RandomizedDelaySec=25min
+Persistent=true
+Unit=iskra-update.service
+
+[Install]
+WantedBy=timers.target

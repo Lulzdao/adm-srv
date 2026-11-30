@@ -437,6 +437,24 @@ const markDmRead = db.prepare(`
 const unreadDmCounts = db.prepare(`
   SELECT from_id, COUNT(*) AS c FROM messages WHERE to_id = ? AND read_at IS NULL AND deleted_at IS NULL GROUP BY from_id
 `);
+// Список «Чаты» в клиенте (GET /api/conversations): последнее сообщение каждой личной переписки
+// пользователя и каждой его группы. Собеседник — «другой» в паре (с самим собой — он же).
+const recentDmLast = db.prepare(`
+  SELECT m.id, m.from_id, m.to_id, m.text, m.file_name, m.files_json, m.created_at,
+         CASE WHEN m.from_id = ? THEN m.to_id ELSE m.from_id END AS peer
+  FROM messages m
+  WHERE m.id IN (
+    SELECT MAX(id) FROM messages
+    WHERE (from_id = ? OR to_id = ?) AND to_id IS NOT NULL AND deleted_at IS NULL
+    GROUP BY CASE WHEN from_id = ? THEN to_id ELSE from_id END)
+`);
+const recentGroupLast = db.prepare(`
+  SELECT g.id, g.name, g.created_at, m.id AS msg_id, m.from_id, m.text, m.file_name, m.files_json,
+         m.created_at AS msg_at, u.display_name AS from_user
+  FROM groups g JOIN group_members gm ON gm.group_id = g.id AND gm.user_id = ?
+  LEFT JOIN messages m ON m.id = (SELECT MAX(id) FROM messages WHERE room = 'group:' || g.id AND deleted_at IS NULL)
+  LEFT JOIN users u ON u.id = m.from_id
+`);
 const dmHistoryDays = db.prepare(`
   SELECT strftime('%Y-%m-%d', datetime(m.created_at/1000, 'unixepoch', ?)) AS day, COUNT(*) AS count
   FROM messages m WHERE ((m.from_id = ? AND m.to_id = ?) OR (m.from_id = ? AND m.to_id = ?)) AND m.deleted_at IS NULL GROUP BY day ORDER BY day DESC
@@ -1181,6 +1199,71 @@ app.get('/api/unread-dms', auth, (req, res) => {
   res.json(result);
 });
 
+// Список «Чаты» клиента: с кем есть личная переписка и в каких группах человек состоит — у каждой
+// последнее сообщение (для строки списка: начало текста, файл, время). Непрочитанные считает сам
+// клиент (как и для списка сотрудников), здесь их нет. Текст обрезан — в строке видно только начало.
+function lastMessagePreview(row, id = row.id, createdAt = row.created_at) {
+  let files = [];
+  if (row.files_json) { try { files = JSON.parse(row.files_json); } catch { files = []; } }
+  else if (row.file_name) files = [{ name: row.file_name }];
+  return {
+    id, from_id: row.from_id, created_at: createdAt,
+    text: String(row.text || '').replace(/\s+/g, ' ').trim().slice(0, 200),
+    files: files.length, file: files.length ? String(files[0].name || '') : '',
+  };
+}
+// Настройки чатов (таблица chat_prefs, lib/db.js): уведомления выключены, закреплён наверху.
+const listChatPrefs = db.prepare('SELECT chat, muted, pinned_at FROM chat_prefs WHERE user_id = ?');
+const getChatPref = db.prepare('SELECT muted, pinned_at FROM chat_prefs WHERE user_id = ? AND chat = ?');
+const upsertChatPref = db.prepare(`
+  INSERT INTO chat_prefs (user_id, chat, muted, pinned_at) VALUES (?, ?, ?, ?)
+  ON CONFLICT (user_id, chat) DO UPDATE SET muted = excluded.muted, pinned_at = excluded.pinned_at
+`);
+const deleteChatPref = db.prepare('DELETE FROM chat_prefs WHERE user_id = ? AND chat = ?');
+function chatPrefsOf(userId) {
+  const out = {};
+  for (const r of listChatPrefs.all(userId)) out[r.chat] = { muted: !!r.muted, pinned_at: r.pinned_at || null };
+  return out;
+}
+
+app.get('/api/conversations', auth, (req, res) => {
+  const me = req.user.id;
+  const dms = recentDmLast.all(me, me, me, me).map((r) => ({ user_id: r.peer, last: lastMessagePreview(r) }));
+  const groups = recentGroupLast.all(me).map((g) => ({
+    id: g.id, name: g.name, created_at: g.created_at,
+    last: g.msg_id ? lastMessagePreview(g, g.msg_id, g.msg_at) : null,
+    ...(g.msg_id ? { last_from_user: g.from_user } : {}),
+  }));
+  res.json({ dms, groups, prefs: chatPrefsOf(me) });
+});
+
+// Выключить/включить уведомления чата, закрепить/открепить его: { chat: 'u:5' | 'g:3', muted?, pinned? }.
+// Чат — существующий сотрудник или группа, в которой человек состоит. Остальные окна и ПК человека узнают
+// об изменении сразу (chat-prefs по WebSocket).
+app.put('/api/chat-prefs', auth, (req, res) => {
+  const me = req.user.id;
+  const chat = String((req.body && req.body.chat) || '');
+  const m = /^([ug]):([1-9]\d{0,9})$/.exec(chat);
+  if (!m) return res.status(400).json({ error: 'Неверный чат' });
+  const id = Number(m[2]);
+  if (m[1] === 'u' && !getUserById.get(id)) return res.status(404).json({ error: 'Сотрудник не найден' });
+  if (m[1] === 'g' && !isGroupMemberStmt.get(id, me)) return res.status(403).json({ error: 'Вы не участник этой группы' });
+  const { muted, pinned } = req.body;
+  if ((muted !== undefined && typeof muted !== 'boolean') || (pinned !== undefined && typeof pinned !== 'boolean')) {
+    return res.status(400).json({ error: 'Неверные настройки' });
+  }
+  const cur = getChatPref.get(me, chat) || { muted: 0, pinned_at: null };
+  const next = {
+    muted: muted === undefined ? !!cur.muted : muted,
+    // Закрепляли раньше — время закрепления прежнее (порядок закреплённых не скачет).
+    pinned_at: pinned === undefined ? cur.pinned_at || null : (pinned ? cur.pinned_at || Date.now() : null),
+  };
+  if (!next.muted && !next.pinned_at) deleteChatPref.run(me, chat);
+  else upsertChatPref.run(me, chat, next.muted ? 1 : 0, next.pinned_at);
+  sendToUser(me, JSON.stringify({ type: 'chat-prefs', chat, ...next }));
+  res.json({ chat, ...next });
+});
+
 // ---------- Рассылки ----------
 // Лента отдела видна только его сотрудникам: отправитель, пишущий в "Бухгалтерию", рассчитывает,
 // что читает это бухгалтерия, а не все подряд. Написать отделу может кто угодно (см. POST ниже) —
@@ -1684,14 +1767,14 @@ const ADMIN_WEB_HOSTNAME = 'Веб-панель администратора';
 // строка "version: 1.0.1" в этом файле всегда первая и всегда такого вида.
 function publishedVersion(track) {
   try {
-    const text = fs.readFileSync(path.join(updatesDir, track, 'latest.yml'), 'utf8');
+    const text = fs.readFileSync(path.join(updatesDir, track, track === 'linux' ? 'latest-linux.yml' : 'latest.yml'), 'utf8');
     const m = text.match(/^version:\s*(\S+)/m);
     const f = text.match(/^path:\s*(\S+)/m);
     return m ? { version: m[1], file: f ? f[1] : null } : null;
   } catch { return null; }
 }
 app.get('/api/admin/update-published', auth, requireCapability('can_admin'), (req, res) => {
-  res.json({ win7: publishedVersion('win7'), win10: publishedVersion('win10') });
+  res.json({ win7: publishedVersion('win7'), win10: publishedVersion('win10'), linux: publishedVersion('linux') });
 });
 
 // Кто сейчас на связи и с какой версией. Один человек может сидеть с нескольких компьютеров и
@@ -1941,6 +2024,11 @@ const lastIdleSince = new Map(); // userId -> с какого момента ч�
 // ПК в подсказке и может подключиться (просьба пользователя 2026-10-22). В базе — в presence_state.hosts
 // строки со статусом offline (раньше там был пустой список), поэтому переживает перезапуск службы.
 const lastHosts = new Map(); // userId -> [имя ПК, ...]
+// Имена ПК, с которых подключался клиент сборки linux (Astra): удалённый доступ к ним — x11vnc с общим
+// паролем, без плагина шифрования UltraVNC, и администратору это нужно знать до подключения (см.
+// linuxHosts в presenceSnapshot, connectToPc в roster.js клиента). Только в памяти: после перезапуска
+// сервера ПК снова попадёт сюда, как только его клиент подключится.
+const linuxHostNames = new Set();
 function clientHostsOf(hosts) {
   return [...hosts].filter((h) => h && h !== ADMIN_WEB_HOSTNAME && h !== 'неизвестный ПК');
 }
@@ -2090,6 +2178,9 @@ function presenceSnapshot() {
     // лишние рассылки изменений (см. broadcastPresence). hosts у них остаётся пустым — по нему клиент
     // решает, можно ли писать человеку.
     if (state === 'offline' && lastHosts.has(uid)) result[uid].lastHosts = lastHosts.get(uid);
+    // ПК на Astra Linux среди его ПК — поле только когда такие есть (иначе лишние рассылки изменений).
+    const linux = [...(entry ? entry.hosts : (lastHosts.get(uid) || []))].filter((h) => linuxHostNames.has(h));
+    if (linux.length) result[uid].linuxHosts = linux;
   }
   return result;
 }
@@ -2183,6 +2274,7 @@ wss.on('connection', (ws, req) => {
   // «отошёл» с тем же моментом, пока клиент не прислал свой статус. Иначе после переподключения он
   // на долю секунды становился «в сети», и отсчёт «отошёл с» начинался заново.
   const idleSince = lastIdleSince.get(user.id) || null;
+  if (buildTrack === 'linux' && hostname) linuxHostNames.add(hostname);
   connMeta.set(ws, { userId: user.id, name: user.display_name, hostname, appVersion, buildTrack, canElevate, presenceMode, state: idleSince ? 'idle' : 'active', lastSeen: Date.now(), lastPong: Date.now(), idleSince });
   // Ответ на служебный ping (см. «Не дать промежуточному оборудованию…» ниже) — признак, что клиент жив.
   ws.on('pong', () => { const m = connMeta.get(ws); if (m) m.lastPong = Date.now(); });
@@ -2260,6 +2352,17 @@ function toRoom(v) {
   return typeof v === 'string' && v.length && v.length <= 64 ? v : null;
 }
 
+// Соединение, с которого человек что-то сделал (печатает, отправил), — «в сети». Достаточно этого
+// одного сокета: в снимке присутствия любое активное соединение делает человека «в сети».
+function markSocketActive(ws) {
+  const meta = connMeta.get(ws);
+  if (!meta || meta.state !== 'idle') return;
+  meta.state = 'active';
+  meta.idleSince = null;
+  meta.lastSeen = Date.now();
+  broadcastPresence();
+}
+
 function handleClientMessage(ws, user, msg) {
     if (!msg || typeof msg !== 'object') return;
 
@@ -2300,6 +2403,13 @@ function handleClientMessage(ws, user, msg) {
       broadcastPresence();
       return;
     }
+
+    // Печатает или отправляет — значит, человек за компьютером, даже если его клиент ещё числит его
+    // «отошёл»: клиент сообщает бездействие по таймеру раз в 15 секунд (startIdleWatch в main.js),
+    // и вернувшийся к ПК человек успевал написать раньше очередной отметки. Получатель тогда
+    // секунды видел у автора «отошёл» рядом с только что пришедшим сообщением (жалоба 2026-11-27).
+    // Теперь «в сети» уходит сразу — раньше самого сообщения: broadcastPresence синхронна.
+    if (msg.type === 'typing' || msg.type === 'send') markSocketActive(ws);
 
     // "Печатает..." — ничего не сохраняем, чистый ретранслятор с throttle на СТОРОНЕ КЛИЕНТА
     // (см. sendTyping в chat.html); индикатор у получателя гаснет сам по таймауту без нового

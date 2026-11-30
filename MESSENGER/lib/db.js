@@ -224,6 +224,19 @@ function openDatabase(DB_FILE, { logServer }) {
         hosts TEXT
       );
     `);
+    // Настройки чатов у каждого сотрудника (клиент 1.1.35+): уведомления выключены, чат закреплён
+    // наверху списка «Чаты». chat — 'u:<id собеседника>' или 'g:<id группы>'. Строки нет — всё по
+    // умолчанию (уведомления есть, не закреплён). Хранятся на сервере, чтобы не терялись при
+    // переустановке и были одни и те же на всех ПК человека.
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS chat_prefs (
+        user_id INTEGER NOT NULL,
+        chat TEXT NOT NULL,
+        muted INTEGER NOT NULL DEFAULT 0,
+        pinned_at INTEGER,
+        PRIMARY KEY (user_id, chat)
+      );
+    `);
 
     // Права — два независимых флага прямо на пользователе: can_broadcast (может рассылать всем) и
     // can_admin (доступ к веб-панели). Раздаются только персонально, не на отдел — так исключений и

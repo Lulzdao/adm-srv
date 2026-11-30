@@ -1,0 +1,13 @@
+[Unit]
+Description=Iskra: check the server for a newer version and install it
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/Iskra/resources/linux/iskra-update.sh
+# Окна «Искры», заново открытые сотрудникам после установки, — дочерние процессы службы: при её
+# завершении их не трогаем.
+KillMode=process
+TimeoutStartSec=1h
+Nice=10

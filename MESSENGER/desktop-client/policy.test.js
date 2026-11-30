@@ -63,3 +63,13 @@ test('просмотрщик UltraVNC: путь, порт и добавочны�
   assert.strictEqual(parseMachinePolicy(null, readFile, SRC).policy.vncViewerArgs, null);
   assert.deepStrictEqual(parseMachinePolicy('{ "vncViewerArgs": [] }', readFile, SRC).policy.vncViewerArgs, [], 'пустой список — без ключей');
 });
+
+test('updateProxies: только http://адрес:порт без логина; нет строки — null (берётся список из сборки), [] — только напрямую', () => {
+  const parse = (v) => parseMachinePolicy(JSON.stringify({ updateProxies: v }), readFile, SRC).policy.updateProxies;
+  assert.deepStrictEqual(parse(['http://192.168.254.87:8080/', ' http://proxy.test.local:3128 ']), ['http://192.168.254.87:8080', 'http://proxy.test.local:3128']);
+  assert.deepStrictEqual(parse('http://10.0.0.1:8888'), ['http://10.0.0.1:8888'], 'одна строка — тоже список');
+  assert.deepStrictEqual(parse(['http://user:pw@10.0.0.1:8080', 'https://10.0.0.1:8080', 'socks5://10.0.0.1:1080', 'http://10.0.0.1', 'http://10.0.0.1:70000', 5]), []);
+  assert.deepStrictEqual(parse([]), []);
+  assert.strictEqual(parseMachinePolicy('{}', readFile, SRC).policy.updateProxies, null);
+  assert.strictEqual(parseMachinePolicy(null, readFile, SRC).policy.updateProxies, null);
+});
