@@ -115,5 +115,27 @@
     return body;
   }
 
-  return { fromServer, applyMessage, applyEdit, sort, chatTime, previewOf, fileWord };
+  // Порядок на экране: закреплённые (prefs[key].pinned_at, с сервера) — над остальными, между собой и
+  // внутри остальных — по свежести, как уже отсортирован list. Закрепили человека, с которым ещё не
+  // переписывались, — он тоже в списке, ниже закреплённых переписок.
+  function order(list, prefs) {
+    const p = prefs || {};
+    const isPinned = (c) => !!(p[c.key] && p[c.key].pinned_at);
+    const have = new Set(list.map((c) => c.key));
+    const extra = Object.keys(p)
+      .filter((k) => p[k].pinned_at && /^u:\d+$/.test(k) && !have.has(k))
+      .sort((a, b) => p[a].pinned_at - p[b].pinned_at)
+      .map((k) => ({ key: k, type: 'dm', id: Number(k.slice(2)), last: null }));
+    const all = [...list, ...extra];
+    return [...all.filter(isPinned), ...all.filter((c) => !isPinned(c))];
+  }
+
+  // Ключ чата для настроек по сообщению с сервера: личное — собеседник, группа — 'g:<id>', общая комната — null.
+  function keyOfMessage(m, meId) {
+    if (m.room) return /^group:\d+$/.test(m.room) ? 'g:' + Number(m.room.slice(6)) : null;
+    const peer = m.from_id === meId ? m.to_id : m.from_id;
+    return peer ? 'u:' + peer : null;
+  }
+
+  return { fromServer, applyMessage, applyEdit, sort, order, keyOfMessage, chatTime, previewOf, fileWord };
 });

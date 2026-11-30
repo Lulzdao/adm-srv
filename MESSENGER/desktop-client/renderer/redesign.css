@@ -136,6 +136,11 @@ body:has(#auth) #wcMax { display: none; }
 .chat-row .chat-preview { flex: 1; min-width: 0; font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chat-row.unread .n { font-weight: 600; }
 .chat-row.unread .chat-time { color: var(--accent); font-weight: 600; }
+/* Закреплён / уведомления выключены — значки после имени; у «тихого» чата счётчик серый. */
+.chat-row .chat-flag { display: flex; flex-shrink: 0; color: var(--muted); margin-left: -4px; }
+.chat-row .chat-flag svg { width: 12px; height: 12px; }
+.row.muted .unread-badge { background: var(--offline); color: var(--bg); }
+.chat-row.muted.unread .chat-time { color: var(--muted); }
 .chats-hint { padding: 14px 16px 4px; text-align: center; color: var(--muted); font-size: 11px; line-height: 1.45; }
 .badge-icon { width: 30px; height: 30px; border-radius: 10px; background: var(--panel-2); color: var(--accent); }
 .row .gcount { font-size: 11px; color: var(--muted); flex-shrink: 0; }

@@ -87,3 +87,39 @@ test('без входа — 401', async () => {
   const r = await request(srv.url, 'GET', '/api/conversations');
   assert.equal(r.status, 401);
 });
+
+test('настройки чата: выключить уведомления, закрепить — видно в списке и в других окнах', async () => {
+  const put = (кто, body) => request(srv.url, 'PUT', '/api/chat-prefs', { token: кто.token, body });
+  const другоеОкно = await connect(srv.url, анна.token);
+  try {
+    let r = await put(анна, { chat: `u:${борис.id}`, muted: true });
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual(r.json, { chat: `u:${борис.id}`, muted: true, pinned_at: null });
+    const весть = await другоеОкно.next((m) => m.type === 'chat-prefs');
+    assert.equal(весть.chat, `u:${борис.id}`);
+    assert.equal(весть.muted, true);
+
+    r = await put(анна, { chat: `u:${борис.id}`, pinned: true });
+    const закреплён = r.json.pinned_at;
+    assert.ok(закреплён > 0);
+    assert.equal(r.json.muted, true, 'уведомления остались выключенными');
+    r = await put(анна, { chat: `u:${борис.id}`, pinned: true });
+    assert.equal(r.json.pinned_at, закреплён, 'повторное закрепление не меняет порядок');
+
+    assert.deepEqual((await чаты(анна)).prefs, { [`u:${борис.id}`]: { muted: true, pinned_at: закреплён } });
+    assert.deepEqual((await чаты(борис)).prefs, {}, 'у собеседника своих настроек нет');
+
+    await put(анна, { chat: `u:${борис.id}`, muted: false, pinned: false });
+    assert.deepEqual((await чаты(анна)).prefs, {}, 'всё выключено — строки нет');
+  } finally { другоеОкно.close(); }
+});
+
+test('настройки чата: чужая группа, несуществующий сотрудник, мусор — отказ', async () => {
+  const put = (body) => request(srv.url, 'PUT', '/api/chat-prefs', { token: глеб.token, body });
+  const группа = (await request(srv.url, 'POST', '/api/groups', { token: анна.token, body: { name: 'Без Глеба', memberIds: [] } })).json;
+  assert.equal((await put({ chat: `g:${группа.id}`, muted: true })).status, 403);
+  assert.equal((await put({ chat: 'u:999999', muted: true })).status, 404);
+  assert.equal((await put({ chat: 'x:1', muted: true })).status, 400);
+  assert.equal((await put({ chat: `u:${анна.id}`, muted: 'да' })).status, 400);
+  assert.equal((await request(srv.url, 'PUT', '/api/chat-prefs', { token: анна.token, body: { chat: `g:${группа.id}`, pinned: true } })).status, 200, 'своя группа — можно');
+});

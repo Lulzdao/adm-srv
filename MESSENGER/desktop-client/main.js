@@ -1657,6 +1657,15 @@ ipcMain.on('notify', (event, payload) => {
   const key = !openPayload ? null : (file === 'broadcast.html' ? 'broadcast' : `${openPayload.type}:${openPayload.id}`);
   const winSize = file === 'broadcast.html' ? BROADCAST_DEFAULT_SIZE : undefined;
 
+  // Уведомления этого чата выключены (меню чата в списке, chat_prefs на сервере): тихо — без
+  // всплывающего уведомления, без окна, открывающегося само, и без мигания кнопки; остаётся только
+  // счётчик непрочитанного в списке (если этот чат сейчас не читают).
+  if (payload.muted) {
+    const open = key ? namedWins.get(key) : null;
+    if (!(open && !open.isDestroyed() && open.isFocused())) markUnread(openPayload);
+    return;
+  }
+
   if (settings.openChatOnMessage && openPayload) {
     // Окно открывается само, но «открылось» — ещё не «прочитано»: за чужим окном или свёрнутым его
     // не видно. Раньше сообщение при этом сразу считалось прочитанным — ни значка в списке, ни

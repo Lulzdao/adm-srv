@@ -286,8 +286,11 @@ function connectWs() {
         body,
         msgId: data.id, // если отправитель удалит сообщение — закрыть уведомление и окно, открытое ради него
         openPayload: { type: data.room ? 'room' : 'dm', id: data.room || data.from_id, label, token, serverUrl },
+        muted: isChatMuted(Chats.keyOfMessage(data, me.id)), // уведомления чата выключены — только счётчик
       });
     }
+    // Настройки чата поменяли (здесь, в другом окне или на другом ПК) — перерисовать отметки и порядок.
+    if (data.type === 'chat-prefs' && data.chat) { applyChatPref(data.chat, data); return; }
     // Отправитель удалил сообщение: главный процесс убавит счётчик непрочитанных (unread — получатель,
     // то есть мы, его ещё не прочитал) и уберёт уведомление о нём, если оно ещё на экране.
     if (data.type === 'message_deleted' && data.from_id !== me.id) {
@@ -716,6 +719,7 @@ function applyReachability(row, u, p) {
       { label: `Написать: ${chatPayload.label}`, icon: 'send', onClick: () => desktop.openChat(chatPayload) },
       { label: 'Отправить файл…', icon: 'attach', onClick: () => desktop.sendFileTo(chatPayload) },
     ] : [];
+    items.push(...chatPrefItems(`u:${u.id}`)); // закрепить, выключить уведомления
     // Администратору — подключение к ПК сотрудника через UltraVNC, по пункту на каждый его ПК. Имя
     // в пункте целиком: его сообщает клиент сотрудника, и администратор должен видеть, куда идёт.
     if (me.can_admin) {
@@ -895,6 +899,36 @@ let conversations = null; // null — «Чаты» недоступны (сер�
 
 const chatsMode = () => listMode === 'chats' && !!conversations;
 
+// ---------- Настройки чата: выключить уведомления, закрепить наверху (сервер 1.1.35+, chat_prefs) ----------
+// Ключ — 'u:<id собеседника>' или 'g:<id группы>'. Приходят вместе с /api/conversations, меняются через
+// PUT /api/chat-prefs; о смене (и с другого ПК) сервер сообщает событием chat-prefs.
+let chatPrefs = {}; // { 'u:5': { muted, pinned_at } }
+const isChatMuted = (key) => !!(key && chatPrefs[key] && chatPrefs[key].muted);
+const isChatPinned = (key) => !!(key && chatPrefs[key] && chatPrefs[key].pinned_at);
+
+function applyChatPref(key, pref) {
+  if (pref.muted || pref.pinned_at) chatPrefs[key] = { muted: !!pref.muted, pinned_at: pref.pinned_at || null };
+  else delete chatPrefs[key];
+  paintChatsBadge();
+  renderList(); // отметки — и в «Чатах», и в «Сотрудниках»; порядок — в «Чатах»
+}
+async function setChatPref(key, patch) {
+  try {
+    const res = await api('/api/chat-prefs', { method: 'PUT', body: JSON.stringify({ chat: key, ...patch }) });
+    applyChatPref(key, res);
+  } catch (e) { uiAlert(e.message, 'Не удалось сохранить настройку чата'); }
+}
+// Пункты меню строки (личной или группы) — в обоих режимах. Старый сервер — пунктов нет.
+function chatPrefItems(key) {
+  if (!conversations) return [];
+  const pinned = isChatPinned(key);
+  const muted = isChatMuted(key);
+  return [
+    { label: pinned ? 'Открепить' : 'Закрепить наверху', icon: 'pin', onClick: () => setChatPref(key, { pinned: !pinned }) },
+    { label: muted ? 'Включить уведомления' : 'Выключить уведомления', icon: muted ? 'bell' : 'bellOff', onClick: () => setChatPref(key, { muted: !muted }) },
+  ];
+}
+
 function setListMode(next) {
   if (next === listMode) return;
   listMode = next;
@@ -916,7 +950,8 @@ function paintModeSwitch() {
 // На «Чатах» — сколько всего непрочитанных личных: видно и тогда, когда открыты «Сотрудники».
 function paintChatsBadge() {
   const badge = document.getElementById('modeChatsBadge');
-  const total = Object.values(unreadDmCounts).reduce((s, n) => s + (Number(n) || 0), 0);
+  // Без чатов с выключенными уведомлениями: у них счётчик есть только в самой строке (серый).
+  const total = Object.entries(unreadDmCounts).filter(([uid]) => !isChatMuted(`u:${uid}`)).reduce((s, [, n]) => s + (Number(n) || 0), 0);
   badge.textContent = total > 99 ? '99+' : String(total);
   badge.classList.toggle('on', total > 0);
 }
@@ -931,9 +966,14 @@ async function refreshConversations() {
   try { res = await fetch(serverUrl + '/api/conversations', { headers: { Authorization: 'Bearer ' + token } }); } catch { return; }
   if (res.status === 404) { conversations = null; paintModeSwitch(); renderList(); return; } // старый сервер
   if (!res.ok) return;
-  try { conversations = Chats.fromServer(await res.json()); } catch { return; }
+  let json;
+  try { json = await res.json(); conversations = Chats.fromServer(json); } catch { return; }
+  const prefsBefore = JSON.stringify(chatPrefs);
+  chatPrefs = (json && json.prefs) || {};
   paintModeSwitch();
-  if (chatsMode()) renderList();
+  paintChatsBadge();
+  // Настройки чатов видны и в «Сотрудниках» (серый счётчик) — там перерисовываем, только если они поменялись.
+  if (chatsMode() || JSON.stringify(chatPrefs) !== prefsBefore) renderList();
 }
 // Несколько событий подряд (удалили сообщение, поменяли группу) — один запрос.
 let conversationsTimer = null;
@@ -963,7 +1003,7 @@ function noteChatDelete(data) {
 // Что показывать в «Чатах»: личные — только с теми, кто есть в списке сотрудников (и не с собой),
 // группы — название свежее из списка групп (могли переименовать).
 function visibleConversations() {
-  return conversations.filter((c) => {
+  return Chats.order(conversations, chatPrefs).filter((c) => {
     if (c.type === 'group') return true;
     return c.id !== me.id && usersCache.some((u) => u.id === c.id);
   });
@@ -976,12 +1016,15 @@ function conversationTitle(c) {
 
 function makeChatRow(c) {
   const row = document.createElement('div');
-  row.className = 'row chat-row';
+  row.className = 'row chat-row' + (isChatMuted(c.key) ? ' muted' : '');
   const title = conversationTitle(c);
+  // Отметки справа от имени: закреплён, уведомления выключены.
+  const flags = (isChatPinned(c.key) ? `<span class="chat-flag" title="Закреплён наверху">${uiIcon('pin')}</span>` : '')
+    + (isChatMuted(c.key) ? `<span class="chat-flag" title="Уведомления выключены">${uiIcon('bellOff')}</span>` : '');
   const lead = c.type === 'group'
     ? `<div class="badge-icon">${uiIcon('group')}</div>`
     : `<div class="chat-lead"><div class="dot ${(presence[c.id] || {}).state || 'offline'}"></div></div>`;
-  row.innerHTML = `${lead}<div class="rt"><div class="chat-top"><span class="n">${escapeHtml(title)}</span><span class="chat-time">${escapeHtml(Chats.chatTime(c.last ? c.last.created_at : 0))}</span></div>`
+  row.innerHTML = `${lead}<div class="rt"><div class="chat-top"><span class="n">${escapeHtml(title)}</span>${flags}<span class="chat-time">${escapeHtml(Chats.chatTime(c.last ? c.last.created_at : 0))}</span></div>`
     + `<div class="chat-bottom"><span class="chat-preview">${escapeHtml(Chats.previewOf(c, me.id))}</span><span class="unread-badge"></span></div></div>`;
   if (c.type === 'group') {
     const g = groupsCache.find((x) => x.id === c.id) || { id: c.id, name: title };
@@ -993,6 +1036,7 @@ function makeChatRow(c) {
       uiContextMenu(e.clientX, e.clientY, [
         { label: `Открыть: ${title}`, icon: 'send', onClick: () => desktop.openChat({ type: 'room', id: `group:${c.id}`, label: title, token, serverUrl }) },
         { label: 'Управление группой…', icon: 'gear', onClick: () => openGroupModal({ mode: 'manage', group: g }) },
+        ...chatPrefItems(c.key),
       ]);
     };
     return row;
@@ -1072,6 +1116,7 @@ function makeUserRow(u) {
   const row = document.createElement('div');
   row.className = 'row' + (isMe ? ' is-me' : '');
   row.dataset.uid = u.id; // нужно для точечного обновления статуса без пересборки всего списка
+  if (isChatMuted(`u:${u.id}`)) row.classList.add('muted');
   row.innerHTML = `<div class="dot ${p.state}"></div><div class="rt"><div class="n">${escapeHtml(name)}${isMe ? ' <span class="me-tag">это вы</span>' : ''}</div><div class="sub">${escapeHtml(presenceSub(p))}</div></div><span class="unread-badge"></span>`;
   if (!isMe) setUnreadBadge(row, unreadDmCounts[u.id] || 0);
   if (isMe) {
@@ -1132,6 +1177,15 @@ function makeGroupRow(g) {
   row.innerHTML = `<div class="badge-icon">${uiIcon('group')}</div><div class="n">${escapeHtml(g.name)}</div><button type="button" class="group-manage-btn" title="Управление группой">${uiIcon('gear')}</button><span class="gcount" title="Участников">${g.member_count || ''}</span><span class="unread-badge"></span>`;
   makeSelectable(row, `g:${g.id}`, () => desktop.openChat({ type: 'room', id: `group:${g.id}`, label: g.name, token, serverUrl }));
   row.querySelector('.group-manage-btn').onclick = (e) => { e.stopPropagation(); openGroupModal({ mode: 'manage', group: g }); };
+  if (isChatMuted(`g:${g.id}`)) row.classList.add('muted');
+  row.oncontextmenu = (e) => {
+    e.preventDefault();
+    uiContextMenu(e.clientX, e.clientY, [
+      { label: `Открыть: ${g.name}`, icon: 'send', onClick: () => desktop.openChat({ type: 'room', id: `group:${g.id}`, label: g.name, token, serverUrl }) },
+      { label: 'Управление группой…', icon: 'gear', onClick: () => openGroupModal({ mode: 'manage', group: g }) },
+      ...chatPrefItems(`g:${g.id}`),
+    ]);
+  };
   return row;
 }
 

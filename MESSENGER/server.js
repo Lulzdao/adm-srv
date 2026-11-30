@@ -1212,6 +1212,20 @@ function lastMessagePreview(row, id = row.id, createdAt = row.created_at) {
     files: files.length, file: files.length ? String(files[0].name || '') : '',
   };
 }
+// Настройки чатов (таблица chat_prefs, lib/db.js): уведомления выключены, закреплён наверху.
+const listChatPrefs = db.prepare('SELECT chat, muted, pinned_at FROM chat_prefs WHERE user_id = ?');
+const getChatPref = db.prepare('SELECT muted, pinned_at FROM chat_prefs WHERE user_id = ? AND chat = ?');
+const upsertChatPref = db.prepare(`
+  INSERT INTO chat_prefs (user_id, chat, muted, pinned_at) VALUES (?, ?, ?, ?)
+  ON CONFLICT (user_id, chat) DO UPDATE SET muted = excluded.muted, pinned_at = excluded.pinned_at
+`);
+const deleteChatPref = db.prepare('DELETE FROM chat_prefs WHERE user_id = ? AND chat = ?');
+function chatPrefsOf(userId) {
+  const out = {};
+  for (const r of listChatPrefs.all(userId)) out[r.chat] = { muted: !!r.muted, pinned_at: r.pinned_at || null };
+  return out;
+}
+
 app.get('/api/conversations', auth, (req, res) => {
   const me = req.user.id;
   const dms = recentDmLast.all(me, me, me, me).map((r) => ({ user_id: r.peer, last: lastMessagePreview(r) }));
@@ -1220,7 +1234,34 @@ app.get('/api/conversations', auth, (req, res) => {
     last: g.msg_id ? lastMessagePreview(g, g.msg_id, g.msg_at) : null,
     ...(g.msg_id ? { last_from_user: g.from_user } : {}),
   }));
-  res.json({ dms, groups });
+  res.json({ dms, groups, prefs: chatPrefsOf(me) });
+});
+
+// Выключить/включить уведомления чата, закрепить/открепить его: { chat: 'u:5' | 'g:3', muted?, pinned? }.
+// Чат — существующий сотрудник или группа, в которой человек состоит. Остальные окна и ПК человека узнают
+// об изменении сразу (chat-prefs по WebSocket).
+app.put('/api/chat-prefs', auth, (req, res) => {
+  const me = req.user.id;
+  const chat = String((req.body && req.body.chat) || '');
+  const m = /^([ug]):([1-9]\d{0,9})$/.exec(chat);
+  if (!m) return res.status(400).json({ error: 'Неверный чат' });
+  const id = Number(m[2]);
+  if (m[1] === 'u' && !getUserById.get(id)) return res.status(404).json({ error: 'Сотрудник не найден' });
+  if (m[1] === 'g' && !isGroupMemberStmt.get(id, me)) return res.status(403).json({ error: 'Вы не участник этой группы' });
+  const { muted, pinned } = req.body;
+  if ((muted !== undefined && typeof muted !== 'boolean') || (pinned !== undefined && typeof pinned !== 'boolean')) {
+    return res.status(400).json({ error: 'Неверные настройки' });
+  }
+  const cur = getChatPref.get(me, chat) || { muted: 0, pinned_at: null };
+  const next = {
+    muted: muted === undefined ? !!cur.muted : muted,
+    // Закрепляли раньше — время закрепления прежнее (порядок закреплённых не скачет).
+    pinned_at: pinned === undefined ? cur.pinned_at || null : (pinned ? cur.pinned_at || Date.now() : null),
+  };
+  if (!next.muted && !next.pinned_at) deleteChatPref.run(me, chat);
+  else upsertChatPref.run(me, chat, next.muted ? 1 : 0, next.pinned_at);
+  sendToUser(me, JSON.stringify({ type: 'chat-prefs', chat, ...next }));
+  res.json({ chat, ...next });
 });
 
 // ---------- Рассылки ----------

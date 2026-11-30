@@ -76,3 +76,23 @@ test('строка под именем: «Вы:», автор в группе, �
   assert.strictEqual(Chats.previewOf({ type: 'group', last: null }, ME), 'Сообщений пока нет');
   assert.deepStrictEqual([1, 2, 5, 11, 21, 22, 112].map(Chats.fileWord), ['файл', 'файла', 'файлов', 'файлов', 'файл', 'файла', 'файлов']);
 });
+
+test('закреплённые — над остальными; закреплённый без переписки — тоже в списке', () => {
+  const list = Chats.fromServer({ dms: [
+    { user_id: 5, last: { id: 3, from_id: 5, created_at: 3000, text: 'новое', files: 0, file: '' } },
+    { user_id: 6, last: { id: 2, from_id: 6, created_at: 2000, text: 'среднее', files: 0, file: '' } },
+    { user_id: 7, last: { id: 1, from_id: 7, created_at: 1000, text: 'старое', files: 0, file: '' } },
+  ], groups: [] });
+  const prefs = { 'u:7': { pinned_at: 50, muted: false }, 'u:9': { pinned_at: 60, muted: false }, 'u:6': { muted: true, pinned_at: null } };
+  const view = Chats.order(list, prefs);
+  assert.deepStrictEqual(view.map((c) => c.key), ['u:7', 'u:9', 'u:5', 'u:6']);
+  assert.strictEqual(view[1].last, null);
+  assert.deepStrictEqual(Chats.order(list).map((c) => c.key), ['u:5', 'u:6', 'u:7'], 'без настроек — как было');
+});
+
+test('ключ чата по сообщению: собеседник, группа, общая комната', () => {
+  assert.strictEqual(Chats.keyOfMessage({ from_id: 5, to_id: ME }, ME), 'u:5');
+  assert.strictEqual(Chats.keyOfMessage({ from_id: ME, to_id: 5 }, ME), 'u:5');
+  assert.strictEqual(Chats.keyOfMessage({ room: 'group:12', from_id: 5 }, ME), 'g:12');
+  assert.strictEqual(Chats.keyOfMessage({ room: 'general', from_id: 5 }, ME), null);
+});
