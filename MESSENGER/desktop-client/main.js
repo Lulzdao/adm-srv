@@ -509,15 +509,16 @@ const namedWins = new Map(); // "type:id" -> BrowserWindow (чаты, рассы
 // что-то пришло, пока он ещё не был готов слушать пуши). Считаем именно количество (не просто факт
 // непрочитанного) — в ростере это индикатор-счётчик, а не точка.
 const unreadDms = new Map(); // userId -> count
+const unreadRooms = new Map(); // 'group:<id>' -> count (группы; общая комната не считается)
 let unreadBroadcastCount = 0;
 
 function unreadStatePayload() {
-  return { dms: Object.fromEntries(unreadDms), broadcast: unreadBroadcastCount };
+  return { dms: Object.fromEntries(unreadDms), rooms: Object.fromEntries(unreadRooms), broadcast: unreadBroadcastCount };
 }
 function broadcastUnreadState() {
   sendToWindow(rosterWin, 'unread-state', unreadStatePayload());
   // Список свёрнут в трей — значков в нём не видно; число непрочитанных хотя бы в подсказке значка.
-  const total = [...unreadDms.values()].reduce((a, b) => a + b, 0) + unreadBroadcastCount;
+  const total = [...unreadDms.values(), ...unreadRooms.values()].reduce((a, b) => a + b, 0) + unreadBroadcastCount;
   if (tray && !tray.isDestroyed()) tray.setToolTip(total ? `Искра — непрочитанных: ${total}` : 'Искра');
 }
 // Окно с новым сообщением не в фокусе (Windows не даёт фоновой программе выйти поверх чужого окна,
@@ -534,7 +535,8 @@ function markUnread(openPayload) {
   if (!openPayload) return;
   if (openPayload.file === 'broadcast.html') unreadBroadcastCount += 1;
   else if (openPayload.type === 'dm') unreadDms.set(openPayload.id, (unreadDms.get(openPayload.id) || 0) + 1);
-  // 'room' (общий чат) — в ростере нет отдельного пункта для него, бейджить пока негде, пропускаем
+  // Группа — счётчик в её строке (с 1.1.35); общая комната ('general') — пункта в списке нет, пропускаем.
+  else if (openPayload.type === 'room' && /^group:\d+$/.test(String(openPayload.id))) unreadRooms.set(openPayload.id, (unreadRooms.get(openPayload.id) || 0) + 1);
   broadcastUnreadState();
 }
 // Открытие/фокус окна = прочитано. Вызывается и для уже открытого окна (существующая ветка
@@ -544,6 +546,7 @@ function clearUnreadForWindow(file, payload) {
   let changed = false;
   if (file === 'broadcast.html') { changed = unreadBroadcastCount > 0; unreadBroadcastCount = 0; }
   else if (payload?.type === 'dm') changed = unreadDms.delete(payload.id);
+  else if (payload?.type === 'room') changed = unreadRooms.delete(payload.id);
   if (changed) broadcastUnreadState();
 }
 
@@ -1587,6 +1590,13 @@ ipcMain.handle('seed-unread', (event, payload) => {
   if (payload.dms) {
     for (const [uid, count] of Object.entries(payload.dms)) {
       if (count > 0) unreadDms.set(Number(uid), count);
+    }
+  }
+  // Группы: число с сервера (group_reads) — авторитетное, заменяет то, что насчитано здесь.
+  if (payload.rooms) {
+    for (const [room, count] of Object.entries(payload.rooms)) {
+      if (!/^group:\d+$/.test(room)) continue;
+      if (count > 0) unreadRooms.set(room, count); else unreadRooms.delete(room);
     }
   }
   broadcastUnreadState();

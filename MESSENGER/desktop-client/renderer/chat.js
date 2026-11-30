@@ -565,11 +565,17 @@ window.addEventListener('focus', () => { if (windowWasBlurred) engage(); });
 // видеть пустой чат (просьба пользователя 2026-10-22). Человек уже что-то делал в окне — не закрываем.
 const autoOpenMsgs = new Set(userEngaged ? [] : [Number(params.get('autoMsg'))].filter((n) => n > 0));
 
-function reportReadIfSeen() {
-  if (type !== 'dm' || maxKnownTs <= readReportedTs) return;
-  if (!userEngaged || !document.hasFocus() || document.visibilityState !== 'visible') return;
+// «Прочитано» серверу: в личной — галочки собеседнику и счётчик, в группе (с 1.1.35) — только счётчик
+// непрочитанного у её строки в списке (group_reads на сервере). Общая комната не считается.
+const reportsRead = type === 'dm' || (type === 'room' && /^group:\d+$/.test(String(id)));
+function sendRead() {
   readReportedTs = maxKnownTs;
-  sendPayload({ type: 'read', peer: id, upTo: maxKnownTs });
+  sendPayload(type === 'dm' ? { type: 'read', peer: id, upTo: maxKnownTs } : { type: 'read', room: id, upTo: maxKnownTs });
+}
+function reportReadIfSeen() {
+  if (!reportsRead || maxKnownTs <= readReportedTs) return;
+  if (!userEngaged || !document.hasFocus() || document.visibilityState !== 'visible') return;
+  sendRead();
 }
 
 function clearUnreadDivider() {
@@ -582,7 +588,7 @@ function clearUnreadDivider() {
   // Тем же сигналом (клик/скролл, спустя те же 3 секунды) сообщаем серверу, что сообщения собеседника
   // до maxKnownTs прочитаны — см. markDmRead в server.js. Только для личных чатов: в общей комнате
   // "прочитано кем-то одним" не имеет смысла, галочек там нет (см. readTickHtml).
-  if (type === 'dm' && maxKnownTs > readReportedTs) { readReportedTs = maxKnownTs; sendPayload({ type: 'read', peer: id, upTo: maxKnownTs }); }
+  if (reportsRead && maxKnownTs > readReportedTs) sendRead();
 }
 function scheduleUnreadClear() {
   if (!hasUnreadDivider) return;
@@ -1223,7 +1229,14 @@ function paintUploadBubble(entry) {
   // Всё ушло, а ответа ещё нет — сервер записывает файл на диск; у большого это заметные секунды.
   entry.el.querySelector('.up-state').textContent = total && loaded >= total
     ? 'Сохраняется на сервере…'
-    : `Загружается… ${pct}% · ${fmtSize(loaded) || '0 КБ'} из ${fmtSize(total)}`;
+    : `Загрузка ${pct}% · ${sizeNumLike(loaded, total)} из ${fmtSize(total)}`;
+}
+// Сколько отправлено — числом в тех же единицах, что и весь размер: «0.4 из 120.5 МБ», а не «512 КБ из
+// 120.5 МБ» (смена единиц меняла длину строки, и текст прыгал; жалоба 2026-12-01).
+function sizeNumLike(bytes, total) {
+  if (total >= 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1);
+  if (total >= 1024) return String(Math.round(bytes / 1024));
+  return String(bytes || 0);
 }
 function updateUploadBubble(n, loaded, total) {
   const entry = uploadBubbles.get(n);
@@ -1754,31 +1767,131 @@ function watchImagePreviews(container) {
 watchImagePreviews(document.getElementById('messages'));
 watchImagePreviews(document.getElementById('hpMessages'));
 
-// Просмотр во всё окно: картинка вписана в окно, щелчок по ней — в натуральную величину (с прокруткой)
-// и обратно. «Сохранить как…» — тем же путём, что ПКМ по файлу. Закрыть — крестик, Esc, щелчок мимо.
+// Просмотр во всё окно. Картинка сначала вписана в окно (маленькая — в своей величине). Увеличить:
+// колесо мыши (к точке под курсором), щелчок по картинке (туда же; повторный — обратно вписать),
+// кнопки «−» / «+», клавиши + / − / 0. Увеличенную двигают мышью. Раньше щелчок лишь переключал на
+// натуральную величину: маленький снимок экрана при этом не увеличивался вовсе, а большой прыгал в
+// левый верхний угол (жалоба пользователя 2026-12-01).
+// «Сохранить как…» — тем же путём, что ПКМ по файлу. Закрыть — крестик, Esc, щелчок мимо картинки.
 async function openImageViewer(url, name) {
   let src;
   try { src = await imageBlobUrl(url, name); } catch { return; }
   const overlay = document.createElement('div');
   overlay.className = 'img-viewer';
   overlay.innerHTML = `<div class="iv-bar"><span class="iv-name">${escapeHtml(name)}</span>`
+    + `<button type="button" class="iv-btn iv-out" title="Уменьшить (−)">${uiIcon('minus')}</button>`
+    + '<button type="button" class="iv-zoom" title="Вписать в окно (0)">100%</button>'
+    + `<button type="button" class="iv-btn iv-in" title="Увеличить (+)">${uiIcon('plus')}</button>`
     + `<button type="button" class="iv-btn iv-save" title="Сохранить как…">${uiIcon('download')}</button>`
     + `<button type="button" class="iv-btn iv-close" title="Закрыть (Esc)">${uiIcon('close')}</button></div>`
-    + `<div class="iv-stage"><img alt="${escapeAttr(name)}" src="${escapeAttr(src)}"></div>`;
-  const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
-  const close = () => { overlay.remove(); document.removeEventListener('keydown', onKey, true); };
+    + `<div class="iv-stage"><img alt="${escapeAttr(name)}" src="${escapeAttr(src)}" draggable="false"></div>`;
+  const stage = overlay.querySelector('.iv-stage');
+  const img = stage.querySelector('img');
+  const zoomLabel = overlay.querySelector('.iv-zoom');
+
+  // Масштаб — к натуральной величине (1 = 100%); tx, ty — левый верхний угол картинки в окне просмотра.
+  let scale = 1, tx = 0, ty = 0, fit = 1;
+  const nat = () => ({ w: img.naturalWidth || 1, h: img.naturalHeight || 1 });
+  const maxScale = () => Math.max(4, fit * 8);
+  function clampPos() {
+    const { w, h } = nat();
+    const sw = stage.clientWidth, sh = stage.clientHeight;
+    const iw = w * scale, ih = h * scale;
+    // Меньше окна — по центру; больше — край картинки не отходит от края окна.
+    tx = iw <= sw ? (sw - iw) / 2 : Math.min(0, Math.max(sw - iw, tx));
+    ty = ih <= sh ? (sh - ih) / 2 : Math.min(0, Math.max(sh - ih, ty));
+  }
+  function paint() {
+    clampPos();
+    img.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
+    zoomLabel.textContent = `${Math.round(scale * 100)}%`;
+    stage.classList.toggle('zoomed', scale > fit + 1e-6);
+  }
+  function computeFit() {
+    const { w, h } = nat();
+    fit = Math.min(stage.clientWidth / w, stage.clientHeight / h, 1);
+  }
+  function resetToFit() { computeFit(); scale = fit; paint(); }
+  // Новый масштаб, точка (cx, cy) окна остаётся под курсором.
+  function zoomAt(next, cx, cy) {
+    next = Math.min(maxScale(), Math.max(fit, next));
+    const px = (cx - tx) / scale, py = (cy - ty) / scale;
+    scale = next;
+    tx = cx - px * scale; ty = cy - py * scale;
+    paint();
+  }
+  const center = () => [stage.clientWidth / 2, stage.clientHeight / 2];
+  const local = (e) => { const r = stage.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+
+  // Колесо: шаг 20%.
+  stage.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    stage.classList.add('instant');
+    zoomAt(scale * (e.deltaY < 0 ? 1.2 : 1 / 1.2), ...local(e));
+  }, { passive: false });
+
+  // Перетаскивание увеличенной; щелчок без движения — увеличить в точку / вписать обратно.
+  let drag = null;
+  stage.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    drag = { x: e.clientX, y: e.clientY, tx, ty, moved: false, onImg: e.target === img };
+    e.preventDefault();
+  });
+  const onMove = (e) => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 4) return;
+    drag.moved = true;
+    if (scale <= fit + 1e-6) return; // вписанную двигать некуда
+    stage.classList.add('instant', 'dragging');
+    tx = drag.tx + dx; ty = drag.ty + dy;
+    paint();
+  };
+  const onUp = (e) => {
+    if (!drag) return;
+    const d = drag;
+    drag = null;
+    stage.classList.remove('dragging');
+    if (d.moved) return;
+    stage.classList.remove('instant'); // щелчок — с плавным переходом
+    if (!d.onImg) { close(); return; }
+    if (scale > fit + 1e-6) resetToFit();
+    else zoomAt(Math.max(fit * 2.5, 1), ...local(e));
+  };
+  window.addEventListener('mousemove', onMove);
+  window.addEventListener('mouseup', onUp);
+
+  const step = (k) => { stage.classList.remove('instant'); zoomAt(scale * k, ...center()); };
+  overlay.querySelector('.iv-in').onclick = () => step(1.5);
+  overlay.querySelector('.iv-out').onclick = () => step(1 / 1.5);
+  zoomLabel.onclick = () => { stage.classList.remove('instant'); resetToFit(); };
+
+  const onKey = (e) => {
+    if (e.key === 'Escape') { e.stopPropagation(); close(); return; }
+    if (e.key === '+' || e.key === '=') { e.preventDefault(); step(1.5); }
+    else if (e.key === '-' || e.key === '_') { e.preventDefault(); step(1 / 1.5); }
+    else if (e.key === '0') { e.preventDefault(); stage.classList.remove('instant'); resetToFit(); }
+  };
+  // Окно чата растянули — вписанная картинка вписывается заново, увеличенная остаётся как была.
+  const onResize = () => { const wasFit = scale <= fit + 1e-6; computeFit(); if (wasFit) scale = fit; else scale = Math.max(scale, fit); stage.classList.add('instant'); paint(); };
+  const close = () => {
+    overlay.remove();
+    document.removeEventListener('keydown', onKey, true);
+    window.removeEventListener('mousemove', onMove);
+    window.removeEventListener('mouseup', onUp);
+    window.removeEventListener('resize', onResize);
+  };
   document.addEventListener('keydown', onKey, true);
+  window.addEventListener('resize', onResize);
   overlay.querySelector('.iv-close').onclick = close;
   overlay.querySelector('.iv-save').onclick = async () => {
     try { desktop.saveFileAs({ url: await getDownloadUrl(url, name), name }); }
     catch { chatToast('Не удалось подготовить файл — проверьте подключение.', { error: true }); }
   };
-  const stage = overlay.querySelector('.iv-stage');
-  stage.addEventListener('click', (e) => {
-    if (e.target.tagName === 'IMG') stage.classList.toggle('actual');
-    else close();
-  });
   document.body.appendChild(overlay);
+  stage.classList.add('instant');
+  if (img.complete && img.naturalWidth) resetToFit();
+  else img.addEventListener('load', resetToFit, { once: true });
 }
 
 // Картинка из буфера обмена — Ctrl+V после «Print Screen» или «Ножниц» (и скопированные в Проводнике

@@ -210,7 +210,7 @@ async function resyncAfterReconnect() {
     await seedMissedUnread();
     refreshUsers().catch(() => {});
     refreshGroups().then(renderList).catch(() => {});
-    refreshConversations(); // пока не было связи, могли написать — «Чаты» перечитываем целиком
+    refreshConversations({ seed: true }); // пока не было связи, могли написать — «Чаты» перечитываем целиком
     refreshBroadcastPreview();
     const after = (await desktop.getUnreadState()).dms || {};
     const grew = Object.keys(after).filter((uid) => (after[uid] || 0) > (before[uid] || 0));
@@ -868,6 +868,7 @@ function askVncLogin(host, user, opts = {}) {
 
 // ---------- Непрочитанные — состояние хранит и считает главный процесс (main.js), здесь только отрисовка ----------
 let unreadDmCounts = {}; // { userId: count } — ключи приходят строками (через IPC/JSON), см. main.js
+let unreadRoomCounts = {}; // { 'group:<id>': count } — группы (с 1.1.35)
 let unreadBroadcastCount = 0;
 
 function setUnreadBadge(row, count) {
@@ -878,9 +879,13 @@ function setUnreadBadge(row, count) {
 
 function applyUnreadState(state) {
   unreadDmCounts = state.dms || {};
+  unreadRoomCounts = state.rooms || {};
   unreadBroadcastCount = state.broadcast || 0;
   document.querySelectorAll('#list .row[data-uid]').forEach((row) => {
     setUnreadBadge(row, unreadDmCounts[row.dataset.uid] || 0);
+  });
+  document.querySelectorAll('#list .row[data-gid]').forEach((row) => {
+    setUnreadBadge(row, unreadRoomCounts[`group:${row.dataset.gid}`] || 0);
   });
   setUnreadBadge(document.getElementById('historyRow'), unreadBroadcastCount);
   refreshDeptPeeks();
@@ -951,7 +956,9 @@ function paintModeSwitch() {
 function paintChatsBadge() {
   const badge = document.getElementById('modeChatsBadge');
   // Без чатов с выключенными уведомлениями: у них счётчик есть только в самой строке (серый).
-  const total = Object.entries(unreadDmCounts).filter(([uid]) => !isChatMuted(`u:${uid}`)).reduce((s, [, n]) => s + (Number(n) || 0), 0);
+  const dms = Object.entries(unreadDmCounts).filter(([uid]) => !isChatMuted(`u:${uid}`));
+  const rooms = Object.entries(unreadRoomCounts).filter(([room]) => !isChatMuted(`g:${room.slice(6)}`));
+  const total = [...dms, ...rooms].reduce((s, [, n]) => s + (Number(n) || 0), 0);
   badge.textContent = total > 99 ? '99+' : String(total);
   badge.classList.toggle('on', total > 0);
 }
@@ -961,7 +968,9 @@ document.querySelectorAll('#modeSwitch button[data-mode]').forEach((b) => {
 });
 paintModeSwitch();
 
-async function refreshConversations() {
+// seed — при запуске и после переподключения: счётчики непрочитанного в группах берутся с сервера
+// (что пришло, пока «Искра» была закрыта или без связи). В остальное время их ведёт главный процесс.
+async function refreshConversations({ seed = false } = {}) {
   let res;
   try { res = await fetch(serverUrl + '/api/conversations', { headers: { Authorization: 'Bearer ' + token } }); } catch { return; }
   if (res.status === 404) { conversations = null; paintModeSwitch(); renderList(); return; } // старый сервер
@@ -970,6 +979,11 @@ async function refreshConversations() {
   try { json = await res.json(); conversations = Chats.fromServer(json); } catch { return; }
   const prefsBefore = JSON.stringify(chatPrefs);
   chatPrefs = (json && json.prefs) || {};
+  if (seed) {
+    const rooms = {};
+    for (const g of (json && json.groups) || []) rooms[`group:${g.id}`] = Number(g.unread) || 0;
+    try { await desktop.seedUnread({ rooms }); } catch { /* старый главный процесс — без счётчика групп */ }
+  }
   paintModeSwitch();
   paintChatsBadge();
   // Настройки чатов видны и в «Сотрудниках» (серый счётчик) — там перерисовываем, только если они поменялись.
@@ -1029,6 +1043,7 @@ function makeChatRow(c) {
   if (c.type === 'group') {
     const g = groupsCache.find((x) => x.id === c.id) || { id: c.id, name: title };
     row.dataset.gid = c.id;
+    setUnreadBadge(row, unreadRoomCounts[`group:${c.id}`] || 0);
     row.title = title;
     makeSelectable(row, `g:${c.id}`, () => desktop.openChat({ type: 'room', id: `group:${c.id}`, label: title, token, serverUrl }));
     row.oncontextmenu = (e) => {
@@ -1178,6 +1193,7 @@ function makeGroupRow(g) {
   makeSelectable(row, `g:${g.id}`, () => desktop.openChat({ type: 'room', id: `group:${g.id}`, label: g.name, token, serverUrl }));
   row.querySelector('.group-manage-btn').onclick = (e) => { e.stopPropagation(); openGroupModal({ mode: 'manage', group: g }); };
   if (isChatMuted(`g:${g.id}`)) row.classList.add('muted');
+  setUnreadBadge(row, unreadRoomCounts[`group:${g.id}`] || 0);
   row.oncontextmenu = (e) => {
     e.preventDefault();
     uiContextMenu(e.clientX, e.clientY, [
@@ -1505,7 +1521,7 @@ async function startApp() {
   try {
     await refreshUsers();
     await refreshGroups();
-    await refreshConversations();
+    await refreshConversations({ seed: true });
     renderList();
     applyUnreadState(await desktop.getUnreadState()); // на случай, если что-то пришло, пока ростер ещё не слушал unread-state
     await seedMissedUnread();
