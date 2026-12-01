@@ -445,7 +445,7 @@ function renderCreate(main) {
             style="width:100%;box-sizing:border-box;margin-bottom:4px;resize:vertical;"></textarea>
           <div class="counter" id="descCount">0/${DESCRIPTION_MAX}</div>
 
-          <div class="dropzone" id="dropzone"><span class="dropzone-icon">${icon("paperclip", 18)}</span>Перетащите файлы сюда или нажмите, чтобы выбрать</div>
+          <div class="dropzone" id="dropzone"><span class="dropzone-icon">${icon("paperclip", 18)}</span>Перетащите файлы сюда, нажмите, чтобы выбрать, или вставьте скриншот: Ctrl+V</div>
           <input type="file" id="fileInput" multiple style="display:none;">
           <div id="fileList" style="margin-bottom:18px;"></div>
 
@@ -567,7 +567,34 @@ function renderCreate(main) {
   const fileInput = document.getElementById("fileInput");
   const fileList = document.getElementById("fileList");
   dropzone.onclick = () => fileInput.click();
-  fileInput.onchange = () => { files = [...files, ...fileInput.files]; renderFiles(); };
+  // Те же правила, что у файлов к комментарию (commentFileProblem): что сервер не примет, видно сразу.
+  // Скриншот из буфера получает понятное имя (screenshotName).
+  function addFiles(list) {
+    const refused = [];
+    for (const raw of list) {
+      const f = screenshotName(raw);
+      const why = commentFileProblem(f);
+      if (why) refused.push(`«${f.name}»: ${why}`); else files.push(f);
+    }
+    if (refused.length) toast(`Не приложено — ${refused.join("; ")}`, true);
+    renderFiles();
+  }
+  fileInput.onchange = () => { addFiles([...fileInput.files]); fileInput.value = ""; };
+  // «Перетащите файлы сюда» — раньше подпись была, а перетаскивание не работало.
+  dropzone.addEventListener("dragover", (e) => { e.preventDefault(); dropzone.classList.add("drag-over"); });
+  dropzone.addEventListener("dragleave", () => dropzone.classList.remove("drag-over"));
+  dropzone.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dropzone.classList.remove("drag-over");
+    if (e.dataTransfer && e.dataTransfer.files.length) addFiles([...e.dataTransfer.files]);
+  });
+  // Скриншот — Ctrl+V в любом поле формы (как в комментариях). Есть в буфере текст — обычная вставка текста.
+  (dropzone.closest("#ticketPart") || dropzone.closest(".form-card") || dropzone.parentElement).addEventListener("paste", (e) => {
+    const cd = e.clipboardData;
+    if (!cd || !cd.files || !cd.files.length || cd.getData("text/plain")) return;
+    e.preventDefault();
+    addFiles([...cd.files]);
+  });
   function renderFiles() {
     fileList.innerHTML = files.map((f, i) => `
       <div class="file-chip"><span class="file-chip-name">${icon("paperclip", 13)} ${esc(f.name)} <span style="color:var(--ink-soft);">· ${(f.size/1024).toFixed(0)} КБ</span></span><span class="file-chip-remove" data-i="${i}">${icon("x", 13)}</span></div>`).join("");

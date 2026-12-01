@@ -767,7 +767,7 @@ textarea.input { font-family: inherit; resize: vertical; }
   margin-bottom: 18px; cursor: pointer; color: var(--md-on-surface-variant); font-size: 13px;
   transition: border-color 0.13s ease, background 0.13s ease;
 }
-.dropzone:hover { border-color: var(--md-primary); background: var(--md-primary-container); color: var(--md-on-primary-container); }
+.dropzone:hover, .dropzone.drag-over { border-color: var(--md-primary); background: var(--md-primary-container); color: var(--md-on-primary-container); }
 .dropzone-icon { display: inline-flex; vertical-align: middle; margin-right: 8px; opacity: 0.75; }
 .file-chip {
   display: flex; align-items: center; justify-content: space-between; background: var(--md-surface-container-high);

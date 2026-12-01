@@ -1623,6 +1623,8 @@ ipcMain.handle('seed-unread', (event, payload) => {
   }
   // Группы: число с сервера (group_reads) — авторитетное, заменяет то, что насчитано здесь.
   if (payload.rooms) {
+    // Сервер прислал все группы человека: чего в списке нет (группу удалили, из неё вышли) — не считаем.
+    for (const room of [...unreadRooms.keys()]) if (!(room in payload.rooms)) unreadRooms.delete(room);
     for (const [room, count] of Object.entries(payload.rooms)) {
       if (!/^group:\d+$/.test(room)) continue;
       if (count > 0) unreadRooms.set(room, count); else unreadRooms.delete(room);

@@ -320,7 +320,8 @@ function connectWs() {
     if (data.type === 'users-changed') { refreshUsers(); refreshMe(); }
     // Группу создали/переименовали/поменяли состав/удалили — у нас самих или у кого-то ещё —
     // перечитываем свой список групп (дёшево, групп мало) и перерисовываем сайдбар.
-    if (data.type === 'groups-changed') { refreshGroups().then(renderList); scheduleConversationsRefresh(); }
+    // Состав групп поменялся (создали, удалили, вышли) — и счётчики групп с сервера: у удалённой их быть не должно.
+    if (data.type === 'groups-changed') { refreshGroups().then(renderList); scheduleConversationsRefresh({ seed: true }); }
   };
   ws.onclose = () => {
     if (window.appShuttingDown) return; // выключается ПК — не переподключаемся и не показываем «нет связи»
@@ -993,9 +994,15 @@ async function refreshConversations({ seed = false } = {}) {
 }
 // Несколько событий подряд (удалили сообщение, поменяли группу) — один запрос.
 let conversationsTimer = null;
-function scheduleConversationsRefresh() {
+let conversationsSeedPending = false;
+function scheduleConversationsRefresh({ seed = false } = {}) {
+  if (seed) conversationsSeedPending = true;
   clearTimeout(conversationsTimer);
-  conversationsTimer = setTimeout(refreshConversations, 400);
+  conversationsTimer = setTimeout(() => {
+    const doSeed = conversationsSeedPending;
+    conversationsSeedPending = false;
+    refreshConversations({ seed: doSeed });
+  }, 400);
 }
 // Перерисовка — только когда «Чаты» на экране: в «Сотрудниках» список и так тот же.
 function rerenderChats() { if (chatsMode()) renderList(); }
@@ -1012,8 +1019,12 @@ function noteChatEdit(data) {
   if (next) { conversations = next; rerenderChats(); }
 }
 function noteChatDelete(data) {
+  // В группе удалили чужое сообщение, а у группы есть непрочитанные — число могло уменьшиться: его
+  // знает сервер (group_reads), берём оттуда. Личные главный процесс убавляет сам (message-deleted).
+  const groupUnread = data.room && /^group:\d+$/.test(data.room) && data.from_id !== me.id && (unreadRoomCounts[data.room] || 0) > 0;
   // Удалили последнее — подпись должна стать предыдущим сообщением, его знает только сервер.
-  if (conversations && conversations.some((c) => c.last && c.last.id === data.id)) scheduleConversationsRefresh();
+  const wasLast = conversations && conversations.some((c) => c.last && c.last.id === data.id);
+  if (groupUnread || wasLast) scheduleConversationsRefresh({ seed: groupUnread });
 }
 
 // Что показывать в «Чатах»: личные — только с теми, кто есть в списке сотрудников (и не с собой),
