@@ -47,7 +47,7 @@ install -d -m 0755 -o root -g root /etc/iskra
 L="$APP_DIR/resources/linux"
 if [ -d /run/systemd/system ] && [ -d "$L/systemd" ]; then
     chmod 0755 "$L/iskra-update.sh" "$L/iskra-vnc.sh" "$L/vnc-accept.sh" "$L/vnc-notify.sh" "$L/x11vnc-deb10/x11vnc" || true
-    for u in iskra-update.service iskra-update.timer iskra-update.path iskra-vnc.service; do
+    for u in iskra-update.service iskra-update.timer iskra-update.path iskra-vnc.service iskra-vnc-gate.service; do
         install -m 0644 "$L/systemd/$u" "/lib/systemd/system/$u"
     done
     install -m 0644 "$L/systemd/iskra.conf" /usr/lib/tmpfiles.d/iskra.conf
@@ -58,6 +58,10 @@ if [ -d /run/systemd/system ] && [ -d "$L/systemd" ]; then
     # ждёт и никого не пускает. При обновлении — перезапуск: могли поменяться сценарии.
     systemctl enable iskra-vnc.service >/dev/null 2>&1 || true
     systemctl restart iskra-vnc.service >/dev/null 2>&1 || true
+    # Привратник на 5995 (vnc-gate.js): шифрование и пароль до окна согласия. Перезапуск — после x11vnc:
+    # до 1.1.38 порт 5995 держал сам x11vnc.
+    systemctl enable iskra-vnc-gate.service >/dev/null 2>&1 || true
+    systemctl restart iskra-vnc-gate.service >/dev/null 2>&1 || true
 fi
 
 exit 0
