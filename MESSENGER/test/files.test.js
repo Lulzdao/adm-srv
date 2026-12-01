@@ -129,3 +129,12 @@ test('ответ на чужое личное сообщение не показ
   const законный = await send(собеседник, { to: автор.id, text: 'отвечаю', replyTo: тайное.id });
   assert.equal(законный.reply && законный.reply.text, 'тайное содержимое');
 });
+
+test('правила загрузки — любому вошедшему (клиент проверяет файл до отправки)', async () => {
+  const r = await request(srv.url, 'GET', '/api/upload-rules', { token: автор.token });
+  assert.equal(r.status, 200, r.text);
+  assert.ok(r.json.mode === 'block' || r.json.mode === 'allow');
+  assert.ok(Array.isArray(r.json.extensions));
+  assert.ok(r.json.maxMb > 0);
+  assert.equal((await request(srv.url, 'GET', '/api/upload-rules')).status, 401);
+});

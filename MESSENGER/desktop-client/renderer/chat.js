@@ -1299,22 +1299,45 @@ async function sendFilesWithCaption(files, caption) {
   sendPayload({ ...base, files: uploaded });
 }
 
+// Правила загрузки с сервера (GET /api/upload-rules, сервер 1.1.37+): запрещённый тип и размер видно в окне
+// «Отправить файл» сразу, до загрузки (renderer/upload-rules.js). Минуту помним; не ответил — проверит сервер.
+let uploadRulesCache = null;
+async function getUploadRules() {
+  if (uploadRulesCache && Date.now() - uploadRulesCache.at < 60000) return uploadRulesCache.rules;
+  let rules = null;
+  try {
+    const res = await fetch(`${serverUrl}/api/upload-rules`, { headers: { Authorization: 'Bearer ' + token } });
+    if (res.ok) rules = await res.json();
+  } catch { /* нет связи — решит сервер при загрузке */ }
+  uploadRulesCache = { at: Date.now(), rules };
+  return rules;
+}
+
 // ---------- Модалка выбора способа отправки: быстро или с подписью ----------
-function openSendFilesModal(files) {
+async function openSendFilesModal(allFiles) {
+  const rules = await getUploadRules();
+  const problems = allFiles.map((f) => UploadRules.problem(f, rules));
+  const files = allFiles.filter((f, i) => !problems[i]); // что отправится
   const count = files.length;
   const title = count === 1 ? 'Отправить файл' : `Отправить файлы (${count})`;
   const noun = count === 1 ? 'файл' : 'файлы';
   // У картинок — превью (blob: из самого файла, на сервер ещё ничего не ушло); убирается вместе с окном.
-  const thumbs = files.map((f) => (isImageName(f.name) && f.size <= IMAGE_PREVIEW_MAX_BYTES ? URL.createObjectURL(f) : null));
+  const thumbs = allFiles.map((f, i) => (!problems[i] && isImageName(f.name) && f.size <= IMAGE_PREVIEW_MAX_BYTES ? URL.createObjectURL(f) : null));
+  const bad = problems.filter(Boolean).length;
+  // Что-то не отправится — сказать сразу; не отправится ничего — окно только объясняет почему.
+  const note = !bad ? ''
+    : count ? `<div class="sfp-note">Отмеченные красным не отправятся — остальные уйдут как обычно.</div>`
+      : `<div class="sfp-note">${allFiles.length === 1 ? 'Этот файл нельзя отправить' : 'Эти файлы нельзя отправить'}.</div>`;
 
   const overlay = document.createElement('div');
   overlay.className = 'ui-modal-overlay';
   const box = document.createElement('div');
   box.className = 'ui-modal-box sfp-box';
   box.innerHTML = `
-    <div class="ui-modal-title">${uiIcon('file')} ${title}</div>
-    <div class="sfp-list">${files.map((f, i) => `<div class="sfp-item${thumbs[i] ? ' has-thumb' : ''}">${thumbs[i] ? `<img class="sfp-thumb" alt="" src="${thumbs[i]}">` : ''}<span class="sfp-fn">${escapeHtml(f.name)}</span><span class="sfp-fs">${fmtSize(f.size)}</span></div>`).join('')}</div>
-    <div class="sfp-split">
+    <div class="ui-modal-title">${uiIcon('file')} ${count ? title : (allFiles.length === 1 ? 'Файл не отправить' : 'Файлы не отправить')}</div>
+    <div class="sfp-list">${allFiles.map((f, i) => `<div class="sfp-item${thumbs[i] ? ' has-thumb' : ''}${problems[i] ? ' sfp-bad' : ''}">${thumbs[i] ? `<img class="sfp-thumb" alt="" src="${thumbs[i]}">` : ''}<span class="sfp-fn">${escapeHtml(f.name)}${problems[i] ? `<span class="sfp-err">${escapeHtml(problems[i])}</span>` : ''}</span><span class="sfp-fs">${fmtSize(f.size)}</span></div>`).join('')}</div>
+    ${note}
+    <div class="sfp-split"${count ? '' : ' hidden'}>
       <button class="sfp-half sfp-quick" id="sfpQuick">
         <div class="sfp-half-t">${uiIcon('send')} Быстро</div>
         <div class="sfp-half-d">Отправить ${noun} сразу, без подписи</div>
@@ -1325,7 +1348,7 @@ function openSendFilesModal(files) {
         <button id="sfpCaptionSend">Отправить</button>
       </div>
     </div>
-    <div class="sfp-cancel-row"><button id="sfpCancel">Отмена</button></div>
+    <div class="sfp-cancel-row"><button id="sfpCancel">${count ? 'Отмена' : 'Закрыть'}</button></div>
   `;
   overlay.appendChild(box);
   document.body.appendChild(overlay);
@@ -1338,7 +1361,7 @@ function openSendFilesModal(files) {
   const sendWithCaption = () => { const caption = captionInput.value.trim(); close(); sendFilesWithCaption(files, caption); };
   document.getElementById('sfpCaptionSend').onclick = sendWithCaption;
   captionInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendWithCaption(); });
-  captionInput.focus();
+  if (count) captionInput.focus(); else document.getElementById('sfpCancel').focus();
 }
 
 document.getElementById('attach').addEventListener('click', () => document.getElementById('fileInput').click());

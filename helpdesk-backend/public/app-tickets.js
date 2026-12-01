@@ -651,6 +651,51 @@ async function reloadTicket(id) {
   return ticket;
 }
 
+// ---------- Файлы к комментарию: скрепка, перетаскивание, Ctrl+V скриншота ----------
+// Те же типы и предел, что принимает сервер (ALLOWED_MIME и MAX_FILE_SIZE в routes/tickets.js): что не
+// подходит, видно сразу, до отправки, а не отказом сервера после неё.
+const COMMENT_FILE_TYPES = new Set([
+  "image/png", "image/jpeg", "image/webp", "image/gif", "application/pdf", "application/msword",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "text/plain",
+]);
+const COMMENT_FILE_MAX = 15 * 1024 * 1024;
+const COMMENT_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+// Черновик файлов комментария переживает перерисовку карточки (опрос раз в 20 с, смена статуса).
+const commentDraft = { ticketId: null, files: [] };
+// Картинки комментариев: скачиваются один раз и показываются из памяти (blob:), а не при каждой
+// перерисовке. Сервер отдаёт файлы как octet-stream (так безопаснее) — тип ставим по записи в базе.
+const commentImageUrls = new Map();
+
+function commentFileProblem(f) {
+  if (!COMMENT_FILE_TYPES.has(f.type)) return "такой файл приложить нельзя — подходят картинки, PDF, Word и текстовые файлы";
+  if (f.size > COMMENT_FILE_MAX) return "файл больше 15 МБ";
+  if (!f.size) return "файл пустой";
+  return null;
+}
+// У скриншота из буфера имени нет (браузер называет его image.png) — даём понятное, с датой и временем.
+function screenshotName(f) {
+  if (f.name && f.name !== "image.png") return f;
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  const ext = (f.type.split("/")[1] || "png").replace("jpeg", "jpg");
+  return new File([f], `Снимок ${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()} ${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}.${ext}`, { type: f.type });
+}
+function fmtKb(bytes) { return bytes >= 1024 * 1024 ? `${(bytes / 1048576).toFixed(1)} МБ` : `${Math.max(1, Math.round(bytes / 1024))} КБ`; }
+
+async function loadCommentImages(root, ticketId) {
+  for (const img of root.querySelectorAll("img[data-att]")) {
+    const id = img.dataset.att;
+    if (commentImageUrls.has(id)) { img.src = commentImageUrls.get(id); continue; }
+    try {
+      const r = await fetch(`/api/tickets/${ticketId}/attachments/${id}`, { credentials: "same-origin" });
+      if (!r.ok) continue;
+      const url = URL.createObjectURL(new Blob([await r.arrayBuffer()], { type: img.dataset.mime }));
+      commentImageUrls.set(id, url);
+      img.src = url;
+    } catch (e) { /* не загрузилась — остаётся ссылка на скачивание */ }
+  }
+}
+
 function renderDetail(main, ticket) {
   const u = state.user;
   const isAdmin = Boolean(u.is_admin);
@@ -683,9 +728,14 @@ function renderDetail(main, ticket) {
           <div class="card">
             <div class="section-label">Комментарии</div>
             <div id="commentsList" style="margin-bottom:18px;"></div>
-            <textarea class="input" id="commentText" rows="3" placeholder="Написать комментарий..." style="width:100%;margin-bottom:10px;"></textarea>
-            <div style="display:flex;align-items:center;justify-content:space-between;">
-              ${isPrivileged ? `<label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-soft);"><input type="checkbox" id="internalCheck"> Внутренняя заметка</label>` : "<span></span>"}
+            <textarea class="input" id="commentText" rows="3" placeholder="Написать комментарий... (скриншот можно вставить сюда: Ctrl+V)" style="width:100%;margin-bottom:10px;"></textarea>
+            <div id="commentFiles" class="comment-files"></div>
+            <input type="file" id="commentFileInput" multiple style="display:none;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+              <div style="display:flex;align-items:center;gap:14px;">
+                <button type="button" class="btn btn-ghost" id="commentAttachBtn" title="Приложить файл (или вставить скриншот в поле: Ctrl+V)">${icon("paperclip", 14)} Файл</button>
+                ${isPrivileged ? `<label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-soft);"><input type="checkbox" id="internalCheck"> Внутренняя заметка</label>` : ""}
+              </div>
               <button class="btn btn-wire" id="sendCommentBtn">Отправить</button>
             </div>
           </div>
@@ -722,7 +772,7 @@ function renderDetail(main, ticket) {
       <span class="badge" style="color:var(--ink-soft);background:var(--line-soft);">${esc(ticket.category || "—")}</span>`;
   }
   function renderAttachments() {
-    document.getElementById("attachList").innerHTML = (ticket.attachments || []).map(a => `
+    document.getElementById("attachList").innerHTML = (ticket.attachments || []).filter(a => !a.comment_id).map(a => `
       <a class="badge" href="/api/tickets/${ticket.id}/attachments/${a.id}" download="${esc(a.filename)}"
          style="color:var(--ink);background:var(--line-soft);text-decoration:none;">
         ${icon("paperclip", 13)} ${esc(a.filename)} <span style="color:var(--ink-soft);">· ${(a.filesize/1024).toFixed(0)} КБ</span>
@@ -736,8 +786,36 @@ function renderDetail(main, ticket) {
           <span style="font-size:12px;font-weight:700;">${esc(c.author)} ${c.is_internal ? `<span style="color:var(--note);font-size:10.5px;">ВНУТРЕННЯЯ ЗАМЕТКА</span>` : ""}</span>
           <span style="font-size:11px;color:var(--ink-soft);">${fmtDate(c.created_at)}</span>
         </div>
-        <div style="font-size:13px;line-height:1.5;">${esc(c.text)}</div>
+        ${c.text ? `<div style="font-size:13px;line-height:1.5;">${esc(c.text)}</div>` : ""}
+        ${commentFilesHtml(c.id)}
       </div>`).join("") : `<div style="font-size:12.5px;color:var(--ink-soft);">Комментариев пока нет.</div>`;
+    loadCommentImages(document.getElementById("commentsList"), ticket.id);
+  }
+  function commentFilesHtml(commentId) {
+    const files = (ticket.attachments || []).filter(a => a.comment_id === commentId);
+    if (!files.length) return "";
+    const href = (a) => `/api/tickets/${ticket.id}/attachments/${a.id}`;
+    return `<div class="comment-attachments">${files.map(a => COMMENT_IMAGE_TYPES.has(a.mime_type)
+      ? `<a class="comment-shot" href="${href(a)}" download="${esc(a.filename)}" title="${esc(a.filename)} — скачать"><img data-att="${a.id}" data-mime="${esc(a.mime_type)}" alt="${esc(a.filename)}"></a>`
+      : `<a class="badge" href="${href(a)}" download="${esc(a.filename)}" style="color:var(--ink);background:var(--line-soft);text-decoration:none;">${icon("paperclip", 13)} ${esc(a.filename)} <span style="color:var(--ink-soft);">· ${fmtKb(a.filesize || 0)}</span></a>`).join("")}</div>`;
+  }
+  // Файлы черновика: если открыли другую заявку — черновик прежней не тащим.
+  if (commentDraft.ticketId !== ticket.id) { commentDraft.ticketId = ticket.id; commentDraft.files = []; }
+  function renderCommentFiles() {
+    const box = document.getElementById("commentFiles");
+    box.innerHTML = commentDraft.files.map((f, i) => `
+      <div class="file-chip"><span class="file-chip-name">${icon("paperclip", 13)} ${esc(f.name)} <span style="color:var(--ink-soft);">· ${fmtKb(f.size)}</span></span><span class="file-chip-remove" data-i="${i}" title="Убрать">${icon("x", 13)}</span></div>`).join("");
+    box.querySelectorAll("[data-i]").forEach(el => el.onclick = () => { commentDraft.files.splice(+el.dataset.i, 1); renderCommentFiles(); });
+  }
+  function addCommentFiles(list) {
+    const refused = [];
+    for (const raw of list) {
+      const f = screenshotName(raw);
+      const why = commentFileProblem(f);
+      if (why) refused.push(`«${f.name}»: ${why}`); else commentDraft.files.push(f);
+    }
+    if (refused.length) toast(`Не приложено — ${refused.join("; ")}`, true);
+    renderCommentFiles();
   }
   function renderHistory() {
     const list = ticket.history || [];
@@ -771,17 +849,51 @@ function renderDetail(main, ticket) {
     toggleEl.classList.toggle("open", !open);
   };
 
+  renderCommentFiles();
+  const commentText = document.getElementById("commentText");
+  const commentFileInput = document.getElementById("commentFileInput");
+  document.getElementById("commentAttachBtn").onclick = () => commentFileInput.click();
+  commentFileInput.onchange = () => { addCommentFiles([...commentFileInput.files]); commentFileInput.value = ""; };
+  // Ctrl+V скриншота (или скопированных в Проводнике файлов). Есть в буфере текст — это обычная вставка
+  // текста (из Word вместе с текстом копируется и картинка фрагмента — её не берём).
+  commentText.addEventListener("paste", (e) => {
+    const cd = e.clipboardData;
+    if (!cd || !cd.files || !cd.files.length || cd.getData("text/plain")) return;
+    e.preventDefault();
+    addCommentFiles([...cd.files]);
+  });
+  commentText.addEventListener("dragover", (e) => e.preventDefault());
+  commentText.addEventListener("drop", (e) => {
+    if (!e.dataTransfer || !e.dataTransfer.files.length) return;
+    e.preventDefault();
+    addCommentFiles([...e.dataTransfer.files]);
+  });
+
   document.getElementById("sendCommentBtn").onclick = async () => {
-    const text = document.getElementById("commentText").value.trim();
-    if (!text) return;
+    const text = commentText.value.trim();
+    const files = commentDraft.files.slice();
+    if (!text && !files.length) return;
     const isInternal = isPrivileged && document.getElementById("internalCheck").checked;
+    const btn = document.getElementById("sendCommentBtn");
+    btn.disabled = true;
     try {
-      await api(`/tickets/${ticket.id}/comments`, { method: "POST", body: { text, is_internal: isInternal } });
+      const c = await api(`/tickets/${ticket.id}/comments`, { method: "POST", body: { text, is_internal: isInternal, with_files: files.length > 0 } });
+      // Комментарий уже есть — файлы прикрепляются к нему по одному; отказ одного не отменяет остальные.
+      const notAttached = [];
+      for (const f of files) {
+        try {
+          const fd = new FormData();
+          fd.append("file", f);
+          await api(`/tickets/${ticket.id}/attachments?comment_id=${c.id}`, { method: "POST", body: fd });
+        } catch (e) { notAttached.push(`${f.name} (${e.message})`); }
+      }
+      commentDraft.files = [];
+      if (notAttached.length) toast(`Комментарий отправлен, но не прикрепились файлы: ${notAttached.join(", ")}`, true);
       const fresh = await reloadTicket(ticket.id);
       renderDetail(main, fresh);
       // Новый комментарий — последний в ленте: он въезжает снизу, а не появляется рывком.
       enterFromBelow(main.querySelector("#commentsList .comment-box:last-child"));
-    } catch (e) { toast(e.message, true); }
+    } catch (e) { toast(e.message, true); btn.disabled = false; }
   };
 
   if (canManage) {
@@ -834,7 +946,7 @@ function renderDetail(main, ticket) {
   clearViewPoll();
   viewPollHandle = setInterval(async () => {
     const box = document.getElementById("commentText");
-    if (box && box.value.trim()) return;
+    if ((box && box.value.trim()) || commentDraft.files.length) return;
     try {
       const fresh = await reloadTicket(ticket.id);
       renderDetail(main, fresh);

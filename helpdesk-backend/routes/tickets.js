@@ -240,6 +240,18 @@ module.exports = function ticketRoutes(db) {
     const ticket = ticketFromParams(req, res, { can: canAttach, denied: "Недостаточно прав на прикрепление файлов к этой заявке" });
     if (!ticket) return;
     req.ticket = ticket;
+    // ?comment_id= — файл к комментарию (скриншот, документ): только к своему комментарию этой же
+    // заявки. Видимость такого файла — как у комментария (внутренняя заметка — только тем, кто ведёт
+    // заявку; см. getTicketDetail и скачивание ниже).
+    if (req.query.comment_id !== undefined) {
+      const commentId = parseTicketId(String(req.query.comment_id));
+      const comment = commentId === null ? null
+        : db.prepare("SELECT id, user_id FROM comments WHERE id = ? AND ticket_id = ?").get(commentId, ticket.id);
+      if (!comment || comment.user_id !== req.session.user.id) {
+        return res.status(403).json({ error: "Файл можно приложить только к своему комментарию в этой заявке" });
+      }
+      req.commentId = comment.id;
+    }
     next();
   }
 
@@ -542,13 +554,15 @@ module.exports = function ticketRoutes(db) {
   });
 
   // POST /api/tickets/:id/comments  { text, is_internal }
+  // with_files: true — к комментарию следом прикрепят файлы (POST …/attachments?comment_id=), тогда
+  // текст может быть пустым: например, комментарий — один вставленный скриншот.
   router.post("/:id/comments", (req, res) => {
     const user = req.session.user;
-    const { text, is_internal } = req.body || {};
+    const { text = "", is_internal, with_files } = req.body || {};
     if (parseTicketId(req.params.id) === null) {
       return res.status(400).json({ error: "Некорректный идентификатор заявки" });
     }
-    if (typeof text !== "string" || !text.trim()) {
+    if (typeof text !== "string" || (!text.trim() && with_files !== true)) {
       return res.status(400).json({ error: "Текст комментария не может быть пустым" });
     }
     if (text.length > COMMENT_MAX) {
@@ -580,7 +594,7 @@ module.exports = function ticketRoutes(db) {
       const fromAuthor = user.id === ticket.created_by;
       const deptRole = roleOfDept(ticket.category) || "it";
       const payload = ticketPayload(db, ticket.id);
-      payload["текст"] = text.trim();
+      payload["текст"] = text.trim() || "(файл во вложении)";
       payload["автор_комментария"] = user.full_name || user.ad_login;
 
       emit(db, {
@@ -605,10 +619,11 @@ module.exports = function ticketRoutes(db) {
     if (!req.file) return res.status(400).json({ error: "Файл не получен" });
 
     const info = db.prepare(`
-      INSERT INTO attachments (ticket_id, filename, filepath, filesize, mime_type, uploaded_by)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO attachments (ticket_id, comment_id, filename, filepath, filesize, mime_type, uploaded_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
     `).run(
       req.ticket.id,
+      req.commentId || null,
       path.basename(req.file.originalname),
       req.file.path,
       req.file.size,
@@ -616,7 +631,7 @@ module.exports = function ticketRoutes(db) {
       req.session.user.id
     );
 
-    res.status(201).json({ id: Number(info.lastInsertRowid), filename: path.basename(req.file.originalname) });
+    res.status(201).json({ id: Number(info.lastInsertRowid), filename: path.basename(req.file.originalname), comment_id: req.commentId || null });
   });
 
   // GET /api/tickets/:id/attachments/:attachmentId — скачивание вложения.
@@ -636,6 +651,13 @@ module.exports = function ticketRoutes(db) {
     // ссылке с доступной заявки можно было бы вытащить файл из чужой.
     const att = db.prepare("SELECT * FROM attachments WHERE id = ? AND ticket_id = ?").get(attachmentId, ticket.id);
     if (!att) return res.status(404).json({ error: "Вложение не найдено" });
+    // Файл внутренней заметки — только тем, кто видит саму заметку (как в getTicketDetail).
+    if (att.comment_id) {
+      const comment = db.prepare("SELECT is_internal FROM comments WHERE id = ?").get(att.comment_id);
+      if (comment && comment.is_internal && !canManageTicket(req.session.user, ticket)) {
+        return res.status(404).json({ error: "Вложение не найдено" });
+      }
+    }
 
     // filepath пишем сами, но перед отдачей всё равно убеждаемся, что путь
     // не ушёл за пределы каталога загрузок (страховка на случай записей,
@@ -722,9 +744,12 @@ function getTicketDetail(db, id, viewer) {
     ORDER BY co.created_at ASC
   `).all(id, seesInternal);
 
+  // comment_id — файл к комментарию (показывается под ним); у внутренней заметки — тем же, кто её видит.
   ticket.attachments = db.prepare(`
-    SELECT id, filename, filesize, mime_type, uploaded_at FROM attachments WHERE ticket_id = ?
-  `).all(id);
+    SELECT a.id, a.filename, a.filesize, a.mime_type, a.uploaded_at, a.comment_id
+    FROM attachments a LEFT JOIN comments co ON co.id = a.comment_id
+    WHERE a.ticket_id = ? AND (a.comment_id IS NULL OR ? = 1 OR co.is_internal = 0)
+  `).all(id, seesInternal);
 
   // Анкета, из которой заявка создана (заявка на доступ из Ассистента).
   const form = db.prepare("SELECT kind, data FROM ticket_forms WHERE ticket_id = ?").get(id);
