@@ -719,7 +719,9 @@ function applyReachability(row, u, p) {
       { label: `Написать: ${chatPayload.label}`, icon: 'send', onClick: () => desktop.openChat(chatPayload) },
       { label: 'Отправить файл…', icon: 'attach', onClick: () => desktop.sendFileTo(chatPayload) },
     ] : [];
-    items.push(...chatPrefItems(`u:${u.id}`)); // закрепить, выключить уведомления
+    // Закрепить и выключить уведомления — только во вкладке «Чаты» (решение пользователя 2026-12-01),
+    // в «Сотрудниках» меню прежнее.
+    if (row.classList.contains('chat-row')) items.push(...chatPrefItems(`u:${u.id}`));
     // Администратору — подключение к ПК сотрудника через UltraVNC, по пункту на каждый его ПК. Имя
     // в пункте целиком: его сообщает клиент сотрудника, и администратор должен видеть, куда идёт.
     if (me.can_admin) {
@@ -923,7 +925,7 @@ async function setChatPref(key, patch) {
     applyChatPref(key, res);
   } catch (e) { uiAlert(e.message, 'Не удалось сохранить настройку чата'); }
 }
-// Пункты меню строки (личной или группы) — в обоих режимах. Старый сервер — пунктов нет.
+// Пункты меню строки во вкладке «Чаты» (личной или группы). Старый сервер — пунктов нет.
 function chatPrefItems(key) {
   if (!conversations) return [];
   const pinned = isChatPinned(key);
@@ -1194,14 +1196,6 @@ function makeGroupRow(g) {
   row.querySelector('.group-manage-btn').onclick = (e) => { e.stopPropagation(); openGroupModal({ mode: 'manage', group: g }); };
   if (isChatMuted(`g:${g.id}`)) row.classList.add('muted');
   setUnreadBadge(row, unreadRoomCounts[`group:${g.id}`] || 0);
-  row.oncontextmenu = (e) => {
-    e.preventDefault();
-    uiContextMenu(e.clientX, e.clientY, [
-      { label: `Открыть: ${g.name}`, icon: 'send', onClick: () => desktop.openChat({ type: 'room', id: `group:${g.id}`, label: g.name, token, serverUrl }) },
-      { label: 'Управление группой…', icon: 'gear', onClick: () => openGroupModal({ mode: 'manage', group: g }) },
-      ...chatPrefItems(`g:${g.id}`),
-    ]);
-  };
   return row;
 }
 
