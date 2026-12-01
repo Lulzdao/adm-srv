@@ -10,6 +10,7 @@ const tls = require('tls');
 const { diagnoseServer } = require('./diagnose');
 const { ROOT_STORE_COMMAND, pemsFromStoreOutput } = require('./root-store');
 const { isChainTrusted, chainFromElectron, splitPemBundle } = require('./linux-trust');
+const UploadRules = require('./renderer/upload-rules'); // проверка файла до отправки — та же, что в окне чата
 const { parseMachinePolicy } = require('./policy');
 const { detectCanElevate, updatePlan, canUpdateOnCommand } = require('./elevation');
 const { isRemoteHost, viewerArgs, linuxViewerArgs, viewerCandidates, launchViewer, defaultVncUser, credentialArgs, parsePing } = require('./remote');
@@ -1030,6 +1031,22 @@ ipcMain.on('cancel-upload', (event, n) => {
   if (job.req) job.req.destroy(new Error('отменено'));
 });
 
+// Правила загрузки с сервера (GET /api/upload-rules, сервер 1.1.37+) — для проверки до отправки.
+function fetchUploadRules(payload) {
+  return new Promise((resolve) => {
+    let u;
+    try { u = new URL(`${payload.serverUrl}/api/upload-rules`); } catch { resolve(null); return; }
+    const lib = u.protocol === 'https:' ? https : http;
+    const req = lib.get({ hostname: u.hostname, port: u.port, path: u.pathname, headers: { Authorization: `Bearer ${payload.token}` }, timeout: 5000 }, (res) => {
+      let data = '';
+      res.on('data', (c) => { data += c; });
+      res.on('end', () => { try { resolve(res.statusCode === 200 ? JSON.parse(data) : null); } catch { resolve(null); } });
+    });
+    req.on('timeout', () => req.destroy());
+    req.on('error', () => resolve(null));
+  });
+}
+
 async function handleSendFile(payload) {
   const result = await dialog.showOpenDialog(rosterWin, { properties: ['openFile', 'multiSelections'] });
   if (result.canceled || !result.filePaths.length) return;
@@ -1041,11 +1058,23 @@ async function handleSendFile(payload) {
   await whenReady();
   // Ход загрузки — в окно чата, той же карточкой «Загружается…», что и у файлов, выбранных в самом
   // окне (см. showUploadBubble в chat.js): раньше файл грузился молча и появлялся спустя минуту.
-  const files = result.filePaths.map((p) => {
+  const picked = result.filePaths.map((p) => {
     let size = 0;
     try { size = fs.statSync(p).size; } catch { /* файла уже нет — ошибка будет при отправке */ }
     return { path: p, name: path.basename(p), size };
   });
+  // Запрещённый тип и слишком большой файл — сказать сразу, до загрузки (renderer/upload-rules.js),
+  // остальные отправить. Правил с сервера нет (старый сервер, нет связи) — решит сервер.
+  const rules = await fetchUploadRules(payload);
+  const refused = picked.map((f) => ({ f, why: UploadRules.problem(f, rules) })).filter((x) => x.why);
+  const files = picked.filter((f) => !refused.some((x) => x.f === f));
+  if (refused.length) {
+    sendToWindow(win, 'show-alert', {
+      title: refused.length === 1 ? 'Файл не отправлен' : 'Файлы не отправлены',
+      message: refused.map((x) => `«${x.f.name}»: ${x.why}`).join('\n'),
+    });
+  }
+  if (!files.length) return;
   const n = `main${++mainUploadSeq}`;
   const job = { req: null, cancelled: false };
   mainUploads.set(n, job);

@@ -739,6 +739,14 @@ app.use('/api/upload', (err, req, res, next) => {
   next();
 });
 
+// Правила загрузки — любому вошедшему: клиент проверяет файл ДО отправки (запрещённый тип, размер) и
+// говорит об этом сразу, а не когда файл уже пошёл на сервер (клиент 1.1.37, renderer/upload-rules.js).
+// Ничего секретного: те же правила сервер и так называет в отказе.
+app.get('/api/upload-rules', auth, (req, res) => {
+  const { mode, extensions, maxMb } = getUploadSettings();
+  res.json({ mode, extensions, maxMb });
+});
+
 // Настройки загрузки — какие расширения разрешать/запрещать и максимальный размер файла,
 // администратор меняет из веб-панели (раздел "Файлы") без правки кода и перезапуска сервера.
 app.get('/api/admin/upload-settings', auth, requireCapability('can_admin'), (req, res) => {
