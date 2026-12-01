@@ -123,3 +123,32 @@ test('настройки чата: чужая группа, несуществу
   assert.equal((await put({ chat: `u:${анна.id}`, muted: 'да' })).status, 400);
   assert.equal((await request(srv.url, 'PUT', '/api/chat-prefs', { token: анна.token, body: { chat: `g:${группа.id}`, pinned: true } })).status, 200, 'своя группа — можно');
 });
+
+test('счётчик непрочитанного в группе: чужие после вступления, прочитанное («read» с room) — сбрасывает', async () => {
+  const группа = (await request(srv.url, 'POST', '/api/groups', { token: анна.token, body: { name: 'Считаем непрочитанное', memberIds: [борис.id] } })).json;
+  const room = `group:${группа.id}`;
+  const wsА = await connect(srv.url, анна.token);
+  const wsБ = await connect(srv.url, борис.token);
+  const непрочитано = async (кто) => (await чаты(кто)).groups.find((g) => g.id === группа.id).unread;
+  try {
+    assert.equal(await непрочитано(борис), 0);
+    await отправить(wsА, { type: 'send', room, text: 'первое' }, wsБ);
+    const второе = await отправить(wsА, { type: 'send', room, text: 'второе' }, wsБ);
+    assert.equal(await непрочитано(борис), 2);
+    assert.equal(await непрочитано(анна), 0, 'своё не считается');
+
+    wsБ.send({ type: 'read', room, upTo: второе.created_at });
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(await непрочитано(борис), 0);
+    wsБ.send({ type: 'read', room, upTo: 1 }); // старая метка не откатывает прочитанное
+    await отправить(wsА, { type: 'send', room, text: 'третье' }, wsБ);
+    assert.equal(await непрочитано(борис), 1);
+
+    // Посторонний отметить «прочитано» в чужой группе не может (и ничего не ломает).
+    const wsВ = await connect(srv.url, вера.token);
+    wsВ.send({ type: 'read', room, upTo: Date.now() });
+    await new Promise((r) => setTimeout(r, 200));
+    wsВ.close();
+    assert.equal(await непрочитано(борис), 1);
+  } finally { wsА.close(); wsБ.close(); }
+});

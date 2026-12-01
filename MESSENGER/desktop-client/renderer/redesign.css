@@ -425,7 +425,11 @@ body.is-offline #list .dot { background: var(--offline) !important; box-shadow: 
 .msg.pending.fresh { opacity: 1; }
 .msg.pending.fresh .pending-bar { display: none; }
 /* Файл ещё грузится на сервер (chat.js, showUploadBubble): имена, полоса хода, «Отменить». */
-.msg.uploading { min-width: 220px; }
+/* Ширина постоянная, цифры одной ширины: раньше карточка подстраивалась под текст хода, и с каждым новым
+   числом её левый край (своё сообщение прижато вправо) дёргался влево-вправо (жалоба 2026-12-01). */
+.msg.uploading { width: 280px; min-width: 0; max-width: 100%; box-sizing: border-box; }
+.msg.uploading .up-state { font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.msg.uploading .up-cancel { flex-shrink: 0; }
 .msg.uploading .up-file { display: flex; align-items: center; gap: 6px; font-size: 12px; min-width: 0; }
 .msg.uploading .up-file + .up-file { margin-top: 3px; }
 .msg.uploading .up-fi { display: inline-flex; width: 14px; height: 14px; color: var(--accent); flex-shrink: 0; }
@@ -496,11 +500,17 @@ body.is-offline #list .dot { background: var(--offline) !important; box-shadow: 
   border-radius: 8px; background: rgba(255, 255, 255, .12); color: #f4f1ec; cursor: pointer; }
 .img-viewer .iv-btn:hover { background: rgba(255, 255, 255, .22); }
 .img-viewer .iv-btn svg { width: 16px; height: 16px; }
-.img-viewer .iv-stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 0 10px 10px; overflow: hidden; }
-.img-viewer .iv-stage img { max-width: 100%; max-height: 100%; object-fit: contain; cursor: zoom-in; }
-/* Натуральная величина: картинка как есть, окно прокручивается. */
-.img-viewer .iv-stage.actual { display: block; overflow: auto; }
-.img-viewer .iv-stage.actual img { max-width: none; max-height: none; cursor: zoom-out; }
+/* Окно просмотра: картинка в натуральную величину, масштаб и сдвиг — transform (openImageViewer в chat.js). */
+.img-viewer .iv-stage { position: relative; flex: 1; min-height: 0; margin: 0 10px 10px; overflow: hidden; cursor: zoom-out; }
+.img-viewer .iv-stage img { position: absolute; left: 0; top: 0; max-width: none; max-height: none; transform-origin: 0 0;
+  cursor: zoom-in; user-select: none; transition: transform .15s ease-out; }
+.img-viewer .iv-stage.instant img { transition: none; }
+.img-viewer .iv-stage.zoomed img { cursor: grab; }
+.img-viewer .iv-stage.dragging img { cursor: grabbing; }
+/* Процент масштаба: цифры одной ширины, кнопки рядом не прыгают; щелчок — вписать в окно. */
+.img-viewer .iv-zoom { min-width: 48px; height: 30px; padding: 0 6px; border: none; border-radius: 8px; background: transparent; color: #f4f1ec;
+  font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; cursor: pointer; }
+.img-viewer .iv-zoom:hover { background: rgba(255, 255, 255, .12); }
 /* Окно «Отправить файл»: у картинки — маленькое превью, видно, что именно вставилось из буфера. */
 .sfp-item .sfp-thumb { width: 36px; height: 36px; object-fit: cover; border-radius: 6px; flex-shrink: 0; }
 .sfp-item.has-thumb { align-items: center; }

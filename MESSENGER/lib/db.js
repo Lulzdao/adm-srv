@@ -237,6 +237,17 @@ function openDatabase(DB_FILE, { logServer }) {
         PRIMARY KEY (user_id, chat)
       );
     `);
+    // До какого момента человек прочитал группу (created_at последнего увиденного сообщения) — для
+    // счётчика непрочитанного у групп (клиент 1.1.35+). Строки нет — считается от вступления в группу,
+    // но не раньше появления счётчика (group_reads_since в app_settings, см. server.js).
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS group_reads (
+        user_id INTEGER NOT NULL,
+        group_id INTEGER NOT NULL,
+        read_ts INTEGER NOT NULL,
+        PRIMARY KEY (user_id, group_id)
+      );
+    `);
 
     // Права — два независимых флага прямо на пользователе: can_broadcast (может рассылать всем) и
     // can_admin (доступ к веб-панели). Раздаются только персонально, не на отдел — так исключений и

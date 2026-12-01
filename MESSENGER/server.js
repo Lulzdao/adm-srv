@@ -448,13 +448,25 @@ const recentDmLast = db.prepare(`
     WHERE (from_id = ? OR to_id = ?) AND to_id IS NOT NULL AND deleted_at IS NULL
     GROUP BY CASE WHEN from_id = ? THEN to_id ELSE from_id END)
 `);
+// unread — чужие сообщения группы новее прочитанного (group_reads); не читал ни разу — новее вступления в
+// группу, но не раньше появления счётчика (:since), чтобы при обновлении вся история не стала «непрочитанной».
 const recentGroupLast = db.prepare(`
   SELECT g.id, g.name, g.created_at, m.id AS msg_id, m.from_id, m.text, m.file_name, m.files_json,
-         m.created_at AS msg_at, u.display_name AS from_user
-  FROM groups g JOIN group_members gm ON gm.group_id = g.id AND gm.user_id = ?
+         m.created_at AS msg_at, u.display_name AS from_user,
+         (SELECT COUNT(*) FROM messages mm WHERE mm.room = 'group:' || g.id AND mm.deleted_at IS NULL AND mm.from_id != :me
+            AND mm.created_at > COALESCE(gr.read_ts, MAX(gm.added_at, :since))) AS unread
+  FROM groups g JOIN group_members gm ON gm.group_id = g.id AND gm.user_id = :me
+  LEFT JOIN group_reads gr ON gr.user_id = :me AND gr.group_id = g.id
   LEFT JOIN messages m ON m.id = (SELECT MAX(id) FROM messages WHERE room = 'group:' || g.id AND deleted_at IS NULL)
   LEFT JOIN users u ON u.id = m.from_id
 `);
+const markGroupRead = db.prepare(`
+  INSERT INTO group_reads (user_id, group_id, read_ts) VALUES (?, ?, ?)
+  ON CONFLICT (user_id, group_id) DO UPDATE SET read_ts = MAX(read_ts, excluded.read_ts)
+`);
+// С какого момента считать непрочитанное в группах тем, кто их ещё ни разу не открывал (см. recentGroupLast).
+if (!getSettingRaw('group_reads_since')) setSettingRaw('group_reads_since', String(Date.now()));
+const GROUP_READS_SINCE = Number(getSettingRaw('group_reads_since')) || 0;
 const dmHistoryDays = db.prepare(`
   SELECT strftime('%Y-%m-%d', datetime(m.created_at/1000, 'unixepoch', ?)) AS day, COUNT(*) AS count
   FROM messages m WHERE ((m.from_id = ? AND m.to_id = ?) OR (m.from_id = ? AND m.to_id = ?)) AND m.deleted_at IS NULL GROUP BY day ORDER BY day DESC
@@ -1229,8 +1241,8 @@ function chatPrefsOf(userId) {
 app.get('/api/conversations', auth, (req, res) => {
   const me = req.user.id;
   const dms = recentDmLast.all(me, me, me, me).map((r) => ({ user_id: r.peer, last: lastMessagePreview(r) }));
-  const groups = recentGroupLast.all(me).map((g) => ({
-    id: g.id, name: g.name, created_at: g.created_at,
+  const groups = recentGroupLast.all({ me, since: GROUP_READS_SINCE }).map((g) => ({
+    id: g.id, name: g.name, created_at: g.created_at, unread: g.unread || 0,
     last: g.msg_id ? lastMessagePreview(g, g.msg_id, g.msg_at) : null,
     ...(g.msg_id ? { last_from_user: g.from_user } : {}),
   }));
@@ -2437,6 +2449,15 @@ function handleClientMessage(ws, user, msg) {
       return;
     }
 
+    // Группа прочитана до upTo (created_at последнего увиденного) — для счётчика непрочитанного у групп.
+    if (msg.type === 'read' && typeof msg.room === 'string') {
+      const upTo = Number(msg.upTo);
+      if (!isGroupRoom(msg.room) || !Number.isFinite(upTo) || upTo <= 0) return;
+      const gid = groupIdFromRoom(msg.room);
+      if (!isGroupMemberStmt.get(gid, user.id)) return;
+      markGroupRead.run(user.id, gid, Math.min(upTo, Date.now()));
+      return;
+    }
     if (msg.type === 'read') {
       const peer = toUserId(msg.peer);
       const upTo = Number(msg.upTo);
