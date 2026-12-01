@@ -340,14 +340,15 @@
           Собранное на этом сервере (<code>deploy\build-iskra-client.cmd</code>) появляется выше само —
           выбирать файлы не нужно. Собранное в другом месте: выберите файлы из папки <code>release/&lt;версия&gt;</code>, которую собрала команда
           <code>npm run release</code>: установщик <code>.exe</code>, его <code>.exe.blockmap</code>
-          и <code>latest-….yml</code> — для одной сборки или сразу для обеих. Сервер сверит
+          и <code>latest-….yml</code> — для одной сборки или сразу для всех; для Astra Linux — пакет
+          <code>iskra-desktop_&lt;версия&gt;_amd64.deb</code> и <code>latest-linux.yml</code> (карты блоков у него нет). Сервер сверит
           контрольную сумму установщика с записанной сборщиком и только после этого объявит версию
           текущей. Выкладка подтверждается вашим паролем: с этого момента клиенты начнут ставить
           эту версию на все компьютеры.
         </p>
         <div class="row-flex" style="margin-bottom:10px; align-items:center;">
           <label class="file-pick">
-            <input type="file" id="releaseFiles" multiple accept=".exe,.blockmap,.yml" onchange="planRelease()">
+            <input type="file" id="releaseFiles" multiple accept=".exe,.blockmap,.yml,.deb" onchange="planRelease()">
             <span class="file-pick-btn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V4"/><polyline points="7 9 12 4 17 9"/><path d="M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"/></svg>Выбрать файлы…</span>
             <span class="file-pick-name" data-empty="Файлы не выбраны">Файлы не выбраны</span>
           </label>
