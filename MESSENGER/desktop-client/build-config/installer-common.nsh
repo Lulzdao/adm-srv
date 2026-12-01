@@ -37,6 +37,88 @@
   Sleep 500
 !macroend
 
+; Установка сорвалась — запустить службу удалённого доступа обратно. StopUvncForUpdate останавливает её
+; в самом начале, и без этого ПК после неудачного обновления оставался без удалённого доступа до
+; перезагрузки (найдено 2026-12-01 на P48-424-DSV и P48-104-SIL: порт 5995 закрыт после «кода 2»).
+; Если службы нет или она и так работает, sc просто вернёт ошибку.
+!macro RestartUvncAfterFailure
+  nsExec::ExecToStack '"$SYSDIR\sc.exe" start uvnc_service'
+  Pop $0
+  Pop $1
+!macroend
+
+; Закрыть работающую «Искру» перед заменой файлов — вместо стандартного шага electron-builder
+; (_CHECK_APP_RUNNING в allowOnlyOneInstallerInstance.nsh). Стандартный дважды делает taskkill /f, ждёт
+; около 2 с и в тихом режиме сдаётся с кодом 2. На медленных Win7 этого мало: 2026-12-01 на P48-424-DSV
+; процессы «Искры» после taskkill исчезали 4 с, и установщик вышел с кодом 2 через секунду после того,
+; как пропал последний (так же падали P48-104-SIL, P48-104-KNB — «установка не прошла: код 2»).
+; Здесь: принудительно закрываем, пока taskkill не ответит «таких процессов нет» (код 128), затем
+; ждём, пока освободятся файлы: пробное переименование resources.pak — та же операция, с которой
+; старый деинсталлятор (un.atomicRMDir) начинает перенос файлов. Не дождались за ~30 с — код 2,
+; как раньше, но служба удалённого доступа запускается обратно.
+; Мягкий taskkill (без /f) не нужен: окно «Искры» на WM_CLOSE только прячется в трей.
+; Без /t: просмотрщик UltraVNC, открытый администратором из «Искры», — её дочерний процесс, его не трогаем.
+; Тот же макрос — в деинсталляторе (un.checkAppRunning).
+!macro customCheckAppRunning
+  ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $R0
+  ${If} $R0 == 0
+  ${AndIfNot} ${Silent}
+  ${AndIfNot} ${isUpdated}
+    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "$(appRunning)" /SD IDOK IDOK iskraCloseApp
+    !insertmacro RestartUvncAfterFailure
+    Quit
+  ${EndIf}
+  iskraCloseApp:
+  DetailPrint `Closing running "${PRODUCT_NAME}"...`
+  StrCpy $R1 0
+  iskraKillLoop:
+    nsExec::Exec `"$SYSDIR\taskkill.exe" /f /im "${APP_EXECUTABLE_FILENAME}"`
+    Pop $R0
+    StrCmp $R0 128 iskraKilled
+    IntOp $R1 $R1 + 1
+    IntCmp $R1 30 iskraGiveUp
+    Sleep 1000
+    Goto iskraKillLoop
+  iskraKilled:
+  StrCpy $R1 0
+  iskraFilesLoop:
+    IfFileExists "$INSTDIR\resources.pak" 0 iskraFilesFree
+    ClearErrors
+    Rename "$INSTDIR\resources.pak" "$INSTDIR\resources.pak.iskra-check"
+    IfErrors iskraFilesBusy
+    Rename "$INSTDIR\resources.pak.iskra-check" "$INSTDIR\resources.pak"
+    Goto iskraFilesFree
+  iskraFilesBusy:
+    IntOp $R1 $R1 + 1
+    IntCmp $R1 30 iskraGiveUp
+    Sleep 1000
+    Goto iskraFilesLoop
+  iskraGiveUp:
+    DetailPrint `"${PRODUCT_NAME}" did not close, aborting.`
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDOK
+    !insertmacro RestartUvncAfterFailure
+    SetErrorLevel 2
+    Quit
+  iskraFilesFree:
+!macroend
+
+; Деинсталлятор старой версии вернул ошибку — то же, что стандартный handleUninstallResult
+; (installUtil.nsh), плюс запуск службы удалённого доступа обратно (см. RestartUvncAfterFailure).
+!macro customUnInstallCheck
+  IfErrors 0 iskraUnCheckRan
+    DetailPrint `Uninstall was not successful. Not able to launch uninstaller!`
+    Goto iskraUnCheckDone
+  iskraUnCheckRan:
+  ${If} $R0 != 0
+    DetailPrint `Uninstall was not successful. Uninstaller error code: $R0.`
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0" /SD IDOK
+    !insertmacro RestartUvncAfterFailure
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
+  iskraUnCheckDone:
+!macroend
+
 !macro customInstall
   ; Папка машинной политики и журналов — только для системы и администраторов. Права по умолчанию
   ; наследуются от ProgramData, а там обычные пользователи могут СОЗДАВАТЬ файлы — значит, и свой
