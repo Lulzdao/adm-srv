@@ -914,6 +914,11 @@ textarea.input { font-family: inherit; resize: vertical; }
    палитре занят сигналом «истекает срок» и здесь читался бы предупреждением. */
 .comment-box.internal { background: var(--md-secondary-faint); color: var(--md-on-surface); border: 1px solid var(--md-secondary-container); }
 .comment-box.public { background: var(--md-surface-container-lowest); border: 1px solid var(--md-outline-variant); }
+/* Файлы комментария: картинки (скриншоты) — сразу видно, щелчок — скачать; прочие — ссылкой. */
+.comment-attachments { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; align-items: flex-start; }
+.comment-shot { display: block; border-radius: var(--md-shape-s, 8px); overflow: hidden; border: 1px solid var(--md-outline-variant); line-height: 0; }
+.comment-shot img { display: block; max-width: min(360px, 100%); max-height: 240px; min-width: 60px; min-height: 40px; object-fit: contain; background: var(--md-surface-container-highest); }
+.comment-files:not(:empty) { margin-bottom: 10px; }
 .field-mini { margin-bottom: 14px; }
 .field-mini-label { font-size: 11.5px; color: var(--md-on-surface-variant); margin-bottom: 3px; }
 .field-mini-value { font-size: 13.5px; font-weight: 500; }

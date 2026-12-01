@@ -478,3 +478,63 @@ test("список — по времени создания: смена испо
   const ids_ = (await админ.get("/api/tickets?status=")).json.tickets.map((x) => x.id);
   assert.deepStrictEqual(ids_, [вторая, ticketId], "новая — сверху, старая не всплыла");
 });
+
+// ---------- Файлы к комментариям (скриншот из буфера, документ) ----------
+async function приложить(app, кто, ticketId, commentId, имя, тип, содержимое = "выдуманное содержимое") {
+  const форма = new FormData();
+  форма.append("file", new Blob([содержимое], { type: тип }), имя);
+  const r = await fetch(`${app.url}/api/tickets/${ticketId}/attachments?comment_id=${commentId}`, {
+    method: "POST", headers: { Cookie: кто.cookie }, body: форма,
+  });
+  return { status: r.status, json: await r.json().catch(() => null) };
+}
+
+test("комментарий со скриншотом: текст может быть пустым, файл виден под комментарием", async (t) => {
+  const { app, заявитель, ticketId } = await stand(t);
+
+  const пустой = await заявитель.post(`/api/tickets/${ticketId}/comments`, { text: "  " });
+  assert.strictEqual(пустой.status, 400, "без файлов пустой комментарий по-прежнему нельзя");
+
+  const к = await заявитель.post(`/api/tickets/${ticketId}/comments`, { text: "", with_files: true });
+  assert.strictEqual(к.status, 201, к.text);
+  const r = await приложить(app, заявитель, ticketId, к.json.id, "Снимок 01.12.2026 10-15-00.png", "image/png");
+  assert.strictEqual(r.status, 201, JSON.stringify(r.json));
+  assert.strictEqual(r.json.comment_id, к.json.id);
+
+  const карточка = await заявитель.get(`/api/tickets/${ticketId}`);
+  const файлы = карточка.json.ticket.attachments;
+  assert.strictEqual(файлы.length, 1);
+  assert.strictEqual(файлы[0].comment_id, к.json.id);
+  assert.strictEqual(файлы[0].mime_type, "image/png");
+});
+
+test("файл можно приложить только к своему комментарию своей заявки", async (t) => {
+  const { app, заявитель, ticketId } = await stand(t);
+  const админ = client(app.url);
+  await админ.login("!ит");
+  const чужой = await админ.post(`/api/tickets/${ticketId}/comments`, { text: "Посмотрю после обеда" });
+
+  assert.strictEqual((await приложить(app, заявитель, ticketId, чужой.json.id, "a.png", "image/png")).status, 403,
+    "к чужому комментарию — нельзя");
+  assert.strictEqual((await приложить(app, заявитель, ticketId, 999999, "a.png", "image/png")).status, 403);
+  assert.strictEqual((await приложить(app, заявитель, ticketId, "abc", "a.png", "image/png")).status, 403);
+});
+
+test("файл внутренней заметки не виден заявителю ни в карточке, ни по прямой ссылке", async (t) => {
+  const { app, заявитель, ticketId } = await stand(t);
+  const админ = client(app.url);
+  await админ.login("!ит");
+  const заметка = await админ.post(`/api/tickets/${ticketId}/comments`, { text: "Скрин ошибки сервера", is_internal: true });
+  const файл = await приложить(app, админ, ticketId, заметка.json.id, "ошибка.png", "image/png");
+  assert.strictEqual(файл.status, 201, JSON.stringify(файл.json));
+
+  const глазамиЗаявителя = await заявитель.get(`/api/tickets/${ticketId}`);
+  assert.deepStrictEqual(глазамиЗаявителя.json.ticket.attachments, [], "в карточке заявителя файла заметки нет");
+  const прямо = await fetch(`${app.url}/api/tickets/${ticketId}/attachments/${файл.json.id}`, { headers: { Cookie: заявитель.cookie } });
+  assert.strictEqual(прямо.status, 404, "и по ссылке не скачать");
+
+  const глазамиАдмина = await админ.get(`/api/tickets/${ticketId}`);
+  assert.strictEqual(глазамиАдмина.json.ticket.attachments.length, 1);
+  const скачано = await fetch(`${app.url}/api/tickets/${ticketId}/attachments/${файл.json.id}`, { headers: { Cookie: админ.cookie } });
+  assert.strictEqual(скачано.status, 200);
+});
