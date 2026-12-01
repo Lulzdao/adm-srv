@@ -67,7 +67,7 @@ if [ -d /run/systemd/system ] && [ -d "$L/systemd" ]; then
     systemctl enable iskra-vnc.service >/dev/null 2>&1 || true
     systemctl restart iskra-vnc.service >/dev/null 2>&1 || true
     # Привратник на 5995 (vnc-gate.js): шифрование и пароль до окна согласия. Перезапуск — после x11vnc:
-    # до 1.1.38 порт 5995 держал сам x11vnc.
+    # до 1.1.37 порт 5995 держал сам x11vnc.
     systemctl enable iskra-vnc-gate.service >/dev/null 2>&1 || true
     systemctl restart iskra-vnc-gate.service >/dev/null 2>&1 || true
 fi
