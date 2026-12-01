@@ -46,7 +46,9 @@ install -d -m 0755 -o root -g root /etc/iskra
 # служб не должны зависеть от того, как пакет разложен внутри /opt.
 L="$APP_DIR/resources/linux"
 if [ -d /run/systemd/system ] && [ -d "$L/systemd" ]; then
-    chmod 0755 "$L/iskra-update.sh" "$L/iskra-vnc.sh" "$L/vnc-accept.sh" "$L/vnc-notify.sh" "$L/x11vnc-deb10/x11vnc" || true
+    chmod 0755 "$L/iskra-update.sh" "$L/iskra-vnc.sh" "$L/vnc-accept.sh" "$L/vnc-notify.sh" "$L/iskra-vnc-password.sh" "$L/x11vnc-deb10/x11vnc" || true
+    # Команда задать пароль VNC техподдержки: sudo iskra-vnc-password (см. iskra-vnc-password.sh).
+    ln -sf "$L/iskra-vnc-password.sh" /usr/sbin/iskra-vnc-password
     for u in iskra-update.service iskra-update.timer iskra-update.path iskra-vnc.service iskra-vnc-gate.service; do
         install -m 0644 "$L/systemd/$u" "/lib/systemd/system/$u"
     done
@@ -56,6 +58,12 @@ if [ -d /run/systemd/system ] && [ -d "$L/systemd" ]; then
     systemctl enable --now iskra-update.timer iskra-update.path >/dev/null 2>&1 || true
     # Удалённый доступ для техподдержки (x11vnc, см. iskra-vnc.sh). Без /etc/iskra/vnc-password служба
     # ждёт и никого не пускает. При обновлении — перезапуск: могли поменяться сценарии.
+    # Пароль VNC по умолчанию — «linux» (решение пользователя 2026-12-02): только при первой установке, если
+    # файла нет; заданный администратором (sudo iskra-vnc-password) обновление не трогает.
+    if [ ! -e /etc/iskra/vnc-password ]; then
+        (umask 077; echo linux > /etc/iskra/vnc-password) && chown root:root /etc/iskra/vnc-password && chmod 0600 /etc/iskra/vnc-password
+        echo 'Искра: удалённый доступ включён с паролем VNC по умолчанию «linux». Сменить: sudo iskra-vnc-password'
+    fi
     systemctl enable iskra-vnc.service >/dev/null 2>&1 || true
     systemctl restart iskra-vnc.service >/dev/null 2>&1 || true
     # Привратник на 5995 (vnc-gate.js): шифрование и пароль до окна согласия. Перезапуск — после x11vnc:

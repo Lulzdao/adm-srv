@@ -28,6 +28,7 @@ case "$1" in
         done
     fi
     rm -rf /run/iskra
+    if [ -L /usr/sbin/iskra-vnc-password ]; then rm -f /usr/sbin/iskra-vnc-password; fi
     systemctl daemon-reload >/dev/null 2>&1 || true
     if [ -f /usr/local/share/ca-certificates/iskra-rosstat-root-ca.crt ]; then
         rm -f /usr/local/share/ca-certificates/iskra-rosstat-root-ca.crt
