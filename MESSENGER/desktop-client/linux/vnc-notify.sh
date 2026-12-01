@@ -1,6 +1,10 @@
 #!/bin/bash
 # Сотруднику — короткое уведомление: техподдержка подключилась / отключилась (x11vnc -afteraccept / -gone).
 set -u
+# x11vnc видит только привратника (127.0.0.1) — настоящий адрес техподдержки пишет он (vnc-gate.js).
+if [ "${RFB_CLIENT_IP:-127.0.0.1}" = 127.0.0.1 ] && [ -s /run/iskra/vnc-last-client ]; then
+  RFB_CLIENT_IP=$(head -c 64 /run/iskra/vnc-last-client | tr -cd '0-9.')
+fi
 case "${1:-}" in
   connected) text="К компьютеру подключилась техническая поддержка (адрес ${RFB_CLIENT_IP:-?})." ;;
   gone) text='Техническая поддержка отключилась.' ;;

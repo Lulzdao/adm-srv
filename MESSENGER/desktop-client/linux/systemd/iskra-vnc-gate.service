@@ -1,0 +1,13 @@
+[Unit]
+Description=Iskra: remote access gate for IT support (TLS-PSK on port 5995 -> x11vnc on 127.0.0.1:5996)
+After=network-online.target
+
+[Service]
+# «Искра» в режиме Node: привратник — linux/vnc-gate.js (шифрование, пароль до окна согласия).
+Environment=ELECTRON_RUN_AS_NODE=1
+ExecStart=/opt/Iskra/iskra /opt/Iskra/resources/linux/vnc-gate.js
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

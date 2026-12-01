@@ -11,6 +11,7 @@ const { diagnoseServer } = require('./diagnose');
 const { ROOT_STORE_COMMAND, pemsFromStoreOutput } = require('./root-store');
 const { isChainTrusted, chainFromElectron, splitPemBundle } = require('./linux-trust');
 const UploadRules = require('./renderer/upload-rules'); // проверка файла до отправки — та же, что в окне чата
+const linuxTunnel = require('./linux-tunnel'); // подключение к ПК с Astra: шифрованный туннель до привратника
 const { parseMachinePolicy } = require('./policy');
 const { detectCanElevate, updatePlan, canUpdateOnCommand } = require('./elevation');
 const { isRemoteHost, viewerArgs, linuxViewerArgs, viewerCandidates, launchViewer, defaultVncUser, credentialArgs, parsePing } = require('./remote');
@@ -1428,6 +1429,14 @@ ipcMain.handle('remote-probe', async (event, host) => {
   return { ...p, port, vncOpen: open };
 });
 
+// Ответы привратника ПК с Astra (linux-tunnel.js) — человеческим языком.
+const LINUX_TUNNEL_MESSAGES = {
+  auth: 'Пароль VNC не подошёл.\n\nЕсли пароль верный: на этом ПК может стоять «Искра» до 1.1.37 (её нужно обновить) '
+    + 'или ваш адрес не входит в разрешённые (vncAllowFrom в /etc/iskra/config.json на ПК). '
+    + 'После пяти неудачных попыток ПК не отвечает этому адресу 10 минут.',
+  unreachable: 'ПК не отвечает на порту удалённого доступа: он выключен, не в сети, или на нём не работает служба iskra-vnc-gate.',
+  denied: 'Сотрудник не разрешил подключение (или не ответил, а на ПК включено «без ответа — отказ»).',
+};
 ipcMain.handle('remote-connect', async (event, host, login) => {
   if (BrowserWindow.fromWebContents(event.sender) !== rosterWin) return { ok: false, error: 'Недоступно из этого окна.' };
   // Просмотрщик из комплекта «Искры» (resources\uvnc) — первым: он нашей сборки (клавиши по скан-коду
@@ -1435,16 +1444,31 @@ ipcMain.handle('remote-connect', async (event, host, login) => {
   const bundledViewer = path.join(process.resourcesPath, 'uvnc', 'vncviewer.exe');
   const candidates = viewerCandidates(machinePolicy.vncViewerPath, [bundledViewer, ...VNC_VIEWER_PATHS]);
   let args;
-  // ПК на Astra Linux (login.linux — так его пометил сервер, см. linuxHosts в presenceSnapshot): x11vnc
-  // с общим паролем VNC, без плагина шифрования и без учётки Windows.
+  let tunnel = null; // ПК на Astra — туннель, закрывается вместе с просмотрщиком
+  // ПК на Astra Linux (login.linux — так его пометил сервер, см. linuxHosts в presenceSnapshot): общий
+  // пароль VNC, без плагина шифрования и без учётки Windows. С 1.1.37 на ПК порт 5995 держит привратник
+  // (linux/vnc-gate.js): соединение шифруется ключом из пароля, а сотрудника спрашивают только после
+  // проверки пароля. Просмотрщик так не умеет — он подключается к туннелю «Искры» на 127.0.0.1.
   if (login && login.linux) {
     if (!isRemoteHost(host)) return { ok: false, error: 'Имя этого компьютера не похоже на имя ПК — подключение не запущено.' };
     const password = login.useSaved ? savedLinuxVncPassword : login.password;
     if (!password) return { ok: false, error: 'Пароль не запомнен — введите его.' };
-    try { args = linuxViewerArgs(host, machinePolicy.vncPort || VNC_PORT, password); } catch {
+    try { linuxViewerArgs(host, VNC_PORT, password); } catch {
       return { ok: false, error: 'Пароль не подходит: без кавычек и спецсимволов.' };
     }
+    const gate = { host, port: machinePolicy.vncPort || VNC_PORT, password };
+    // Пароль — до запуска просмотрщика: неверный видно сразу, и сотрудника при этом не беспокоят.
+    const check = await linuxTunnel.checkPassword(gate);
+    if (check !== 'ok') {
+      logLocal('remote_connect_linux_refused', { host, reason: check }, 'WARN');
+      if (check === 'auth' && login.useSaved) savedLinuxVncPassword = null;
+      return { ok: false, error: LINUX_TUNNEL_MESSAGES[check] || LINUX_TUNNEL_MESSAGES.unreachable };
+    }
     if (!login.useSaved) savedLinuxVncPassword = login.remember ? password : null;
+    try {
+      tunnel = await linuxTunnel.openTunnel({ ...gate, onEvent: (kind) => sendToWindow(rosterWin, 'show-alert', { title: `Подключение к ${host}`, message: LINUX_TUNNEL_MESSAGES[kind] || LINUX_TUNNEL_MESSAGES.unreachable }) });
+    } catch (err) { return { ok: false, error: `Не удалось подготовить подключение: ${err.message}` }; }
+    args = linuxViewerArgs('127.0.0.1', tunnel.port, password);
   } else try {
     args = viewerArgs(host, machinePolicy.vncPort || VNC_PORT, machinePolicy.vncViewerArgs || VNC_VIEWER_ARGS);
   } catch {
@@ -1467,9 +1491,14 @@ ipcMain.handle('remote-connect', async (event, host, login) => {
   const start = (viewer) => new Promise((resolve, reject) => {
     const child = require('child_process').spawn(viewer, args, { cwd: path.dirname(viewer), detached: true, stdio: 'ignore' });
     child.once('error', reject);
-    child.once('spawn', () => { child.unref(); resolve(); });
+    child.once('spawn', () => {
+      child.unref();
+      if (tunnel) child.once('exit', () => tunnel.close()); // закрыли просмотрщик — закрываем и туннель
+      resolve();
+    });
   });
   const { viewer, missing, failed } = await launchViewer(candidates, (p) => fs.existsSync(p), start);
+  if (!viewer && tunnel) tunnel.close();
   // Отказы пишем и тогда, когда запустился следующий по списку: иначе про негодный файл никто не узнает.
   for (const f of failed) logLocal('remote_connect_failed', { host, viewer: f.path, message: f.message });
   if (viewer) {
@@ -1623,6 +1652,8 @@ ipcMain.handle('seed-unread', (event, payload) => {
   }
   // Группы: число с сервера (group_reads) — авторитетное, заменяет то, что насчитано здесь.
   if (payload.rooms) {
+    // Сервер прислал все группы человека: чего в списке нет (группу удалили, из неё вышли) — не считаем.
+    for (const room of [...unreadRooms.keys()]) if (!(room in payload.rooms)) unreadRooms.delete(room);
     for (const [room, count] of Object.entries(payload.rooms)) {
       if (!/^group:\d+$/.test(room)) continue;
       if (count > 0) unreadRooms.set(room, count); else unreadRooms.delete(room);

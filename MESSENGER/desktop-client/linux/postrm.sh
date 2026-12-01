@@ -14,10 +14,11 @@ case "$1" in
   remove|purge)
     # Службы обновления (их ставит postinst копией).
     if [ -d /run/systemd/system ]; then
-        systemctl disable --now iskra-update.timer iskra-update.path iskra-vnc.service >/dev/null 2>&1 || true
+        systemctl disable --now iskra-update.timer iskra-update.path iskra-vnc.service iskra-vnc-gate.service >/dev/null 2>&1 || true
     fi
     rm -f /lib/systemd/system/iskra-update.service /lib/systemd/system/iskra-update.timer \
-          /lib/systemd/system/iskra-update.path /lib/systemd/system/iskra-vnc.service /usr/lib/tmpfiles.d/iskra.conf
+          /lib/systemd/system/iskra-update.path /lib/systemd/system/iskra-vnc.service \
+          /lib/systemd/system/iskra-vnc-gate.service /usr/lib/tmpfiles.d/iskra.conf
     # Правила межсетевого экрана удалённого доступа (их ставит iskra-vnc.sh, если ufw включён).
     if command -v ufw >/dev/null 2>&1; then
         for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -27,6 +28,7 @@ case "$1" in
         done
     fi
     rm -rf /run/iskra
+    if [ -L /usr/sbin/iskra-vnc-password ]; then rm -f /usr/sbin/iskra-vnc-password; fi
     systemctl daemon-reload >/dev/null 2>&1 || true
     if [ -f /usr/local/share/ca-certificates/iskra-rosstat-root-ca.crt ]; then
         rm -f /usr/local/share/ca-certificates/iskra-rosstat-root-ca.crt

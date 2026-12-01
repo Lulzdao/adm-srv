@@ -1,22 +1,26 @@
 #!/bin/bash
 # Удалённый доступ к ПК с Astra Linux для техподдержки — служба iskra-vnc.service (от root). Аналог
-# UltraVNC у Windows (uvnc/install-uvnc.ps1): x11vnc на порту 5995 к экрану сотрудника.
+# UltraVNC у Windows (uvnc/install-uvnc.ps1): x11vnc к экрану сотрудника.
+#
+# С 1.1.37 x11vnc слушает только внутри ПК (127.0.0.1:5996). Снаружи порт 5995 держит «привратник»
+# (vnc-gate.js, служба iskra-vnc-gate.service): шифрование TLS-PSK с ключом из пароля VNC, проверка
+# адреса (vncAllowFrom) и окно согласия сотрудника — уже после проверки пароля.
 #
 # Как решил пользователь (2026-11-28): общий пароль VNC + ограничение по сети. Поэтому:
 #   • пароль — /etc/iskra/vnc-password (одна строка; root:root 0600 — сотрудник его не прочтёт).
 #     Нет файла или он открыт другим — служба не пускает никого и ждёт (в журнал — почему);
 #   • с каких адресов можно подключаться — политика vncAllowFrom в /etc/iskra/config.json (через
-#     запятую: адрес или подсеть a.b.c.d/n). Пусто — с любых;
-#   • сотрудника спрашивают (vnc-accept.sh): не ответил за 10 с — разрешено (как у UltraVNC);
-#     политика vncQueryAccept=true — не ответил → отказ;
-#   • пароль VNC по сети не передаётся (вызов-ответ), но картинка экрана идёт без шифрования —
-#     решение пользователя, см. adm-srv/context/iskra-astra в базе знаний.
+#     запятую: адрес или подсеть a.b.c.d/n). Пусто — с любых. Проверяет привратник; здесь — только
+#     правила ufw для порта 5995;
+#   • сотрудника спрашивает привратник (vnc-accept.sh): не ответил за 10 с — разрешено (как у UltraVNC);
+#     политика vncQueryAccept=true — не ответил → отказ. Режим пишется здесь в /run/iskra/vnc-query.
 # Журнал — /var/log/iskra/vnc.log (решения службы и окна согласия), x11vnc.log (сам x11vnc).
 set -u
 DIR=/opt/Iskra/resources/linux
 LOGDIR=/var/log/iskra
 RUN=/run/iskra
-PORT=5995
+PORT=5995          # снаружи — привратник
+LOCAL_PORT=5996    # x11vnc — только 127.0.0.1
 PWFILE=/etc/iskra/vnc-password
 POL=/etc/iskra/config.json
 mkdir -p "$LOGDIR" "$RUN" && chmod 0755 "$LOGDIR" "$RUN"
@@ -62,39 +66,8 @@ fi
 pol_str() { printf '%s' "$poltext" | sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -1; }
 pol_bool() { printf '%s' "$poltext" | grep -oE "\"$1\"[[:space:]]*:[[:space:]]*(true|false)" | grep -oE '(true|false)$' | head -1; }
 
-# --- с каких адресов: x11vnc понимает адрес и префикс «a.b.c.» — подсети раскладываем на префиксы ---
+# --- с каких адресов — проверяет привратник (vnc-gate.js); здесь список нужен только для ufw ниже ---
 allow=$(pol_str vncAllowFrom)
-allow_args=()
-if [ -n "$allow" ]; then
-  : > "$RUN/vnc-allow"
-  IFS=',' read -ra items <<< "$allow"
-  for it in "${items[@]}"; do
-    it=$(echo "$it" | tr -d ' ')
-    [ -z "$it" ] && continue
-    if [[ "$it" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)\.([0-9]+)(/([0-9]+))?$ ]]; then
-      a=${BASH_REMATCH[1]}; b=${BASH_REMATCH[2]}; c=${BASH_REMATCH[3]}; d=${BASH_REMATCH[4]}; n=${BASH_REMATCH[6]:-32}
-      if [ "$n" -ge 32 ]; then echo "$a.$b.$c.$d" >> "$RUN/vnc-allow"
-      elif [ "$n" -gt 24 ]; then
-        # уже /24 префиксом не задать — перечисляем адреса
-        size=$((1 << (32 - n))); base=$((d & ~(size - 1)))
-        for ((i = 0; i < size; i++)); do echo "$a.$b.$c.$((base + i))" >> "$RUN/vnc-allow"; done
-      # ровно /16 и /8 — одним префиксом, а не 256 строками
-      elif [ "$n" -eq 16 ]; then echo "$a.$b." >> "$RUN/vnc-allow"
-      elif [ "$n" -eq 8 ]; then echo "$a." >> "$RUN/vnc-allow"
-      elif [ "$n" -ge 16 ]; then
-        size=$((1 << (24 - n))); base=$((c & ~(size - 1)))
-        for ((i = 0; i < size; i++)); do echo "$a.$b.$((base + i))." >> "$RUN/vnc-allow"; done
-      elif [ "$n" -ge 8 ]; then
-        size=$((1 << (16 - n))); base=$((b & ~(size - 1)))
-        for ((i = 0; i < size; i++)); do echo "$a.$((base + i))." >> "$RUN/vnc-allow"; done
-      else log "vncAllowFrom: подсеть шире /8 не поддерживается, пропущено: $it"; fi
-    else
-      log "vncAllowFrom: не адрес и не подсеть, пропущено: $it"
-    fi
-  done
-  if [ -s "$RUN/vnc-allow" ]; then allow_args=(-allow "$RUN/vnc-allow")
-  else log 'vncAllowFrom задан, но ни одной годной записи — подключаться нельзя ни с какого адреса'; allow_args=(-allow 127.0.0.255); fi
-fi
 if [ "$(pol_bool vncQueryAccept)" = true ]; then echo strict > "$RUN/vnc-query"; else echo auto > "$RUN/vnc-query"; fi
 
 # --- межсетевой экран: если ufw включён — открыть порт (только с разрешённых адресов) ---
@@ -115,10 +88,12 @@ if command -v ufw >/dev/null 2>&1 && LANG=C ufw status 2>/dev/null | grep -q 'St
   fi
 fi
 
-log "запуск x11vnc: порт $PORT, адреса: ${allow:-любые}, согласие: $(cat "$RUN/vnc-query")"
+log "запуск x11vnc: 127.0.0.1:$LOCAL_PORT (снаружи — привратник на $PORT), адреса: ${allow:-любые}, согласие: $(cat "$RUN/vnc-query")"
 # -auth guess: x11vnc сам находит ключ X — и у экрана входа, и у сеанса сотрудника. Сеанс сменился —
 # X перезапускается, x11vnc выходит, служба поднимает его снова (Restart=always).
-exec "$X11VNC" -display :0 -auth guess -rfbport $PORT -rfbauth "$RUN/vnc.passwd" -forever -shared \
-  -noipv6 -nolookup -noxdamage "${allow_args[@]}" \
-  -accept "$DIR/vnc-accept.sh" -afteraccept "$DIR/vnc-notify.sh connected" -gone "$DIR/vnc-notify.sh gone" \
+# -localhost и -allow 127.0.0.1: подключается только привратник; пароль VNC x11vnc спрашивает и сам
+# (на случай другого пользователя на этом же ПК).
+exec "$X11VNC" -display :0 -auth guess -localhost -rfbport $LOCAL_PORT -rfbauth "$RUN/vnc.passwd" -forever -shared \
+  -noipv6 -nolookup -noxdamage -allow 127.0.0.1 \
+  -afteraccept "$DIR/vnc-notify.sh connected" -gone "$DIR/vnc-notify.sh gone" \
   -o "$LOGDIR/x11vnc.log"

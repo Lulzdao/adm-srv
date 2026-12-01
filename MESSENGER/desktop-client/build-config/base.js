@@ -92,6 +92,9 @@ module.exports = {
     // Доверие окон к серверу на Linux (require из main.js на ВСЕХ системах — без файла сборка
     // Windows тоже не запустится).
     'linux-trust.js',
+    // Подключение администратора к ПК с Astra: туннель TLS-PSK до привратника (require из main.js на ВСЕХ
+    // системах — без файла сборка Windows не запустится).
+    'linux-tunnel.js',
     'renderer/**/*',
     'tray-icon.ico',
     'tray-icon-fallback.png', // запасной вариант, если .ico не декодируется — см. createTray в main.js
