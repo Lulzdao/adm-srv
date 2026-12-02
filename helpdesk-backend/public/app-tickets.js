@@ -14,6 +14,10 @@ const TICKET_TABS = [
   { id: "deferred", label: "Отложенные", status: "deferred" },
   { id: "closed", label: "Закрытые", status: "archive" },
 ];
+// Откладывать можно только заявки ИТ (см. canDefer в routes/tickets.js).
+const DEFER_ROLE = "it";
+const deptRoleOf = (name) => (state.departments.find(d => d.name === name) || {}).role;
+const myDeptRoles = (u) => ((u.roles && u.roles.length) ? u.roles : (u.role ? [u.role] : []));
 // В какой вкладке живёт заявка с этим статусом.
 const ticketTab = (status) => (status === "closed" ? "closed" : status === "deferred" ? "deferred" : "open");
 
@@ -148,7 +152,8 @@ async function renderList(main, opts = {}) {
   // Отложенные — открытые заявки без срока: с новыми в «Открытых» они не смешиваются.
   // Вкладка «Отложенные» — только во «Входящих» исполнителя и администратора: автору отложенная
   // заявка показывается «в работе» среди открытых (так же решает сервер, см. viewStatus).
-  const tabs = TICKET_TABS.filter(t => t.id !== "deferred" || (scope === "inbox" && isPrivileged));
+  // И только у ИТ: остальным отделам отложенные не нужны (сервер решает так же, см. canDefer).
+  const tabs = TICKET_TABS.filter(t => t.id !== "deferred" || (scope === "inbox" && (isAdmin || myDeptRoles(u).includes(DEFER_ROLE))));
   let tab = tabs.some(t => t.id === memory.tab) ? memory.tab : "open";
   let q = memory.q;
   let page = memory.page;
@@ -796,7 +801,7 @@ function renderDetail(main, ticket) {
           <div class="card">
             <div class="section-label">Управление</div>
             <div class="field-label">Статус</div>
-            <select class="input" id="statusSelect" style="width:100%;margin-bottom:14px;">${STATUSES.map(s => `<option value="${s.id}" ${s.id === ticket.status ? "selected" : ""}>${s.label}</option>`).join("")}</select>
+            <select class="input" id="statusSelect" style="width:100%;margin-bottom:14px;">${STATUSES.filter(s => s.id !== "deferred" || ticket.status === "deferred" || deptRoleOf(ticket.category) === DEFER_ROLE).map(s => `<option value="${s.id}" ${s.id === ticket.status ? "selected" : ""}>${s.label}</option>`).join("")}</select>
             <div class="field-label">Исполнитель</div>
             <select class="input" id="assigneeSelect" style="width:100%;"><option value="">Загрузка…</option></select>
           </div>` : ""}
