@@ -327,3 +327,44 @@ test("рассылка и повтор не отправляют одно пис
   const d = db.prepare("SELECT * FROM notification_deliveries WHERE channel='email'").get();
   assert.equal(d.status, "sent");
 });
+
+test("retryPending: письма вида, у которого письма выключили, пока почта лежала, не уходят", async (t) => {
+  const { db, cleanup } = freshDb();
+  t.after(cleanup);
+  const { notifications, mailer } = load();
+
+  db.prepare("INSERT INTO notification_settings (kind, enabled, emails) VALUES ('expiry', 1, ?)").run("bezopasnik@example.test");
+  notifications.emit(db, { kind: "expiry", dedupKey: "k1", payload: {} });
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(db.prepare("SELECT status FROM notification_deliveries").get().status, "pending");
+
+  db.prepare("UPDATE notification_settings SET email_enabled = 0 WHERE kind = 'expiry'").run();
+  const smtp = await startFakeSmtp();
+  t.after(() => smtp.close());
+  mailer.writeSettings(db, { host: "127.0.0.1", port: smtp.port, secure: false, from: "it@example.test" });
+
+  await notifications.retryPending(db, { includeFailed: true });
+  assert.equal(smtp.messages.length, 0);
+  const d = db.prepare("SELECT status, error FROM notification_deliveries").get();
+  assert.equal(d.status, "failed");
+  assert.match(d.error, /выключены/);
+});
+
+test("clearQueue: удаляет только ожидающие письма и сообщения в «Искру»", (t) => {
+  const { db, cleanup } = freshDb();
+  t.after(cleanup);
+  const { notifications } = load();
+
+  const ev = Number(db.prepare("INSERT INTO notification_events (kind, source, subject, dedup_key) VALUES ('expiry', 'certs', 'x', 'k')").run().lastInsertRowid);
+  const add = db.prepare("INSERT INTO notification_deliveries (event_id, channel, address, status) VALUES (?, ?, ?, ?)");
+  add.run(ev, "email", "a@example.test", "pending");
+  add.run(ev, "email", "b@example.test", "pending");
+  add.run(ev, "iskra", "Тестов Т.", "pending");
+  add.run(ev, "email", "c@example.test", "sent");
+  add.run(ev, "email", "d@example.test", "failed");
+  add.run(ev, "inapp", null, "sent");
+
+  assert.equal(notifications.clearQueue(db), 3);
+  const left = db.prepare("SELECT channel, status FROM notification_deliveries ORDER BY id").all().map((r) => `${r.channel}:${r.status}`);
+  assert.deepEqual(left, ["email:sent", "email:failed", "inapp:sent"]);
+});

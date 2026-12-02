@@ -2,7 +2,7 @@ const express = require("express");
 const { requireAuth, requireAdmin } = require("../middleware/auth");
 const { isSharedAccount } = require("../services/userStore");
 const { KINDS, LEGACY_LABELS, byKind, RECIPIENTS, TASK_CHANNELS } = require("../config/notifications");
-const { settingsFor, resolveEmails, render, renderBody, retryPending, backfillDeliveries } = require("../services/notifications");
+const { settingsFor, resolveEmails, render, renderBody, retryPending, backfillDeliveries, clearQueue } = require("../services/notifications");
 const { setSetting } = require("../services/settings");
 const mailer = require("../services/mailer");
 const scheduler = require("../services/scheduler");
@@ -145,6 +145,8 @@ module.exports = function notificationRoutes(db) {
         borrowedFrom: borrowed,
         vars: def.vars,
         enabled: s.enabled,
+        // Выключатель писем — у всех, кроме задач: у них почта выбирается каналом.
+        emailEnabled: def.channels ? null : s.emailEnabled,
         emails: s.emails,
         thresholds: s.thresholds,
         subjectTpl: s.subjectTpl,
@@ -222,14 +224,21 @@ module.exports = function notificationRoutes(db) {
       channels = clean.join(",");
     }
 
+    // Письма по категории вкл/выкл. У задач почта — канал, для них есть channels.
+    if (body.emailEnabled !== undefined) {
+      if (def.channels) return res.status(400).json({ error: "У задач почта включается каналом «Почта»" });
+      if (typeof body.emailEnabled !== "boolean") return res.status(400).json({ error: "emailEnabled — да или нет" });
+    }
+
     const cur = settingsFor(db, kind);
-    const curRow = db.prepare("SELECT channels FROM notification_settings WHERE kind = ?").get(kind);
+    const curRow = db.prepare("SELECT channels, email_enabled FROM notification_settings WHERE kind = ?").get(kind);
     db.prepare(`
-      INSERT INTO notification_settings (kind, enabled, emails, thresholds, subject_tpl, body_tpl, channels, updated_at, updated_by)
-      VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now','localtime'), ?)
+      INSERT INTO notification_settings (kind, enabled, emails, thresholds, subject_tpl, body_tpl, channels, email_enabled, updated_at, updated_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now','localtime'), ?)
       ON CONFLICT(kind) DO UPDATE SET
         enabled = excluded.enabled, emails = excluded.emails, thresholds = excluded.thresholds,
         subject_tpl = excluded.subject_tpl, body_tpl = excluded.body_tpl, channels = excluded.channels,
+        email_enabled = excluded.email_enabled,
         updated_at = excluded.updated_at, updated_by = excluded.updated_by
     `).run(
       kind,
@@ -239,6 +248,7 @@ module.exports = function notificationRoutes(db) {
       body.subjectTpl === undefined ? cur.subjectTpl : body.subjectTpl,
       body.bodyTpl === undefined ? cur.bodyTpl : body.bodyTpl,
       channels === undefined ? (curRow ? curRow.channels : null) : channels,
+      body.emailEnabled === undefined ? (curRow ? curRow.email_enabled : null) : (body.emailEnabled ? 1 : 0),
       req.session.user.ad_login
     );
 
@@ -262,6 +272,7 @@ module.exports = function notificationRoutes(db) {
         enabled: saved.enabled, emails: saved.emails, thresholds: saved.thresholds,
         subjectTpl: saved.subjectTpl, bodyTpl: saved.bodyTpl,
         channels: saved.channels ? [...saved.channels] : null,
+        emailEnabled: def.channels ? null : saved.emailEnabled,
       },
     });
   });
@@ -418,7 +429,9 @@ module.exports = function notificationRoutes(db) {
       ORDER BY d.id DESC LIMIT ? OFFSET ?
     `).all(limit, (page - 1) * limit);
     const labels = { ...LEGACY_LABELS, ...Object.fromEntries(KINDS.map((k) => [k.kind, k.label])) };
-    res.json({ deliveries: rows.map((r) => ({ ...r, label: labels[r.kind] || r.kind })), total, page, pages, limit });
+    // Сколько ждёт отправки — для строки «В очереди: N» и кнопки «Очистить очередь».
+    const queued = db.prepare("SELECT COUNT(*) AS n FROM notification_deliveries WHERE channel IN ('email', 'iskra') AND status = 'pending'").get().n;
+    res.json({ deliveries: rows.map((r) => ({ ...r, label: labels[r.kind] || r.kind })), total, page, pages, limit, queued });
   });
 
   router.post("/deliveries/retry", it, async (req, res) => {
@@ -426,6 +439,14 @@ module.exports = function notificationRoutes(db) {
     // жмут сразу после того, как поправили настройки или адрес.
     const count = await retryPending(db, { includeFailed: true });
     res.json({ ok: true, retried: count });
+  });
+
+  // Очистить очередь: после долгого простоя почты в ней копятся сотни устаревших
+  // писем, и повтор разослал бы их все (см. clearQueue).
+  router.post("/deliveries/clear", it, (req, res) => {
+    const cleared = clearQueue(db);
+    console.log(`[оповещения] очередь очищена: удалено ${cleared} (${req.session.user.ad_login})`);
+    res.json({ ok: true, cleared });
   });
 
   // Кому уйдёт письмо по этой категории прямо сейчас — чтобы «почему Иванов не
