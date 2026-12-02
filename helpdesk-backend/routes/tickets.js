@@ -35,6 +35,10 @@ const COMMENT_MAX = 5000;
 const STATUSES = new Set(["new", "progress", "deferred", "closed"]);
 const EFFECTIVE_STATUS_SQL = "CASE WHEN t.deferred = 1 AND t.status != 'closed' THEN 'deferred' ELSE t.status END";
 const effectiveStatus = (t) => (t.deferred && t.status !== "closed" ? "deferred" : t.status);
+// «Отложена» видят только те, кто заявкой управляет (исполнители отдела, администратор).
+// Автору и остальным отложенная заявка показывается «в работе»: для сотрудника она по-прежнему
+// выполняется, а то, что её отложили, — внутренняя кухня исполнителей.
+const viewStatus = (status, manages) => (status === "deferred" && !manages ? "progress" : status);
 const PRIORITIES = new Set(["low", "medium", "high", "critical"]);
 
 // Идентификатор заявки в URL — только положительное целое. Проверять
@@ -89,7 +93,8 @@ const STATUS_LABEL = { new: "новая", progress: "в работе", deferred:
 // совсем не так, как «статус изменён на в работе».
 const DONE_STATUSES = new Set(["closed"]);
 
-function ticketPayload(db, ticketId) {
+// forAuthor — письмо уходит автору заявки: статус «отложена» ему не показываем (см. viewStatus).
+function ticketPayload(db, ticketId, { forAuthor = false } = {}) {
   const t = db.prepare(`
     SELECT t.display_id, t.title, t.description, t.room, t.priority, ${EFFECTIVE_STATUS_SQL} AS status,
            c.name AS category, ${AUTHOR_NAME_SQL} AS created_by_name,
@@ -109,7 +114,7 @@ function ticketPayload(db, ticketId) {
     "кабинет": t.room || "—",
     "важность": PRIORITY_LABEL[t.priority] || t.priority,
     "отдел": t.category || "",
-    "статус": STATUS_LABEL[t.status] || t.status,
+    "статус": STATUS_LABEL[viewStatus(t.status, !forAuthor)] || t.status,
     "исполнитель": t.assigned_to_name || "не назначен",
     // Без PUBLIC_URL ссылку собрать не из чего — тогда подсказка, где искать.
     "ссылка": config.publicUrl ? `${config.publicUrl}/#detail/${ticketId}` : `«Центр» → заявка ${t.display_id}`,
@@ -291,10 +296,14 @@ module.exports = function ticketRoutes(db) {
     const clauses = [];
     const params = {};
 
+    // Вкладка «Отложенные» — только во «Входящих» исполнителя и администратора. В «Моих заявках» и у
+    // сотрудника без отдела отложенные лежат в открытых и выглядят «в работе» (см. viewStatus).
+    const deferredTab = mine !== "1" && (Boolean(user.is_admin) || userDepts(user).length > 0);
     if (status === "archive") { clauses.push("t.status = 'closed'"); }
-    else if (status === "deferred") { clauses.push("t.status != 'closed' AND t.deferred = 1"); }
+    else if (status === "deferred") { clauses.push(deferredTab ? "t.status != 'closed' AND t.deferred = 1" : "0"); }
+    else if (status === "progress" && !deferredTab) { clauses.push("t.status != 'closed' AND (t.status = 'progress' OR t.deferred = 1)"); }
     else if (status && status !== "all") { clauses.push("t.status = @status AND t.deferred = 0"); params.status = status; }
-    else if (!status) { clauses.push("t.status != 'closed' AND t.deferred = 0"); }
+    else if (!status) { clauses.push(deferredTab ? "t.status != 'closed' AND t.deferred = 0" : "t.status != 'closed'"); }
 
     if (category) { clauses.push("c.name = @category"); params.category = category; }
     if (q) { clauses.push("(t.title LIKE @q OR t.display_id LIKE @q)"); params.q = `%${q}%`; }
@@ -377,6 +386,7 @@ module.exports = function ticketRoutes(db) {
       ORDER BY t.created_at DESC, t.id DESC
       LIMIT @limit OFFSET @offset
     `).all({ ...params, limit: PAGE_SIZE, offset: (pageNum - 1) * PAGE_SIZE });
+    for (const row of rows) row.status = viewStatus(row.status, canManageTicket(user, row));
 
     res.json({ tickets: rows, total, limit: PAGE_SIZE, page: pageNum, pages });
   });
@@ -536,9 +546,11 @@ module.exports = function ticketRoutes(db) {
         `).run(ticket.id);
       }
 
-      const statusPayload = ticketPayload(db, ticket.id);
+      // Письмо и отметка — автору, а он видит отложенную заявку «в работе» (viewStatus). Для него
+      // ничего не поменялось (в работе → отложена, отложена → в работе) — и событие не нужно.
+      const statusPayload = ticketPayload(db, ticket.id, { forAuthor: true });
       const byAuthor = ticket.created_by === user.id;
-      emit(db, {
+      if (viewStatus(current, false) !== viewStatus(status, false)) emit(db, {
         kind: DONE_STATUSES.has(status) ? "ticket_resolved" : "ticket_status",
         subject: ticketSubject(statusPayload),
         ticketId: ticket.id,
@@ -606,7 +618,7 @@ module.exports = function ticketRoutes(db) {
       // саму заявку; написал кто угодно другой — уходит автору.
       const fromAuthor = user.id === ticket.created_by;
       const deptRole = roleOfDept(ticket.category) || "it";
-      const payload = ticketPayload(db, ticket.id);
+      const payload = ticketPayload(db, ticket.id, { forAuthor: user.id !== ticket.created_by });
       payload["текст"] = text.trim() || "(файл во вложении)";
       payload["автор_комментария"] = user.full_name || user.ad_login;
 
@@ -746,11 +758,11 @@ function getTicketDetail(db, id, viewer) {
     WHERE t.id = ?
   `).get(id);
   if (!ticket) return null;
-  ticket.status = effectiveStatus(ticket);
 
   // Отсев делает БД, а не вызывающий: забыть фильтр на одном из трёх вызовов
   // куда легче, чем не передать зрителя — а без него заметки не покажутся вовсе.
   const seesInternal = viewer && canManageTicket(viewer, ticket) ? 1 : 0;
+  ticket.status = viewStatus(effectiveStatus(ticket), seesInternal === 1);
   ticket.comments = db.prepare(`
     SELECT co.id, co.text, co.is_internal, co.created_at, u.full_name AS author
     FROM comments co JOIN users u ON u.id = co.user_id
@@ -774,6 +786,12 @@ function getTicketDetail(db, id, viewer) {
     FROM status_history sh JOIN users u ON u.id = sh.changed_by
     WHERE sh.ticket_id = ? ORDER BY sh.changed_at ASC, sh.id ASC
   `).all(id);
+  // Автору «отложена» не показываем и здесь: переход в работе → отложена для него не переход вовсе.
+  if (!seesInternal) {
+    ticket.history = ticket.history
+      .map((h) => ({ ...h, old_status: h.old_status && viewStatus(h.old_status, false), new_status: viewStatus(h.new_status, false) }))
+      .filter((h) => h.old_status !== h.new_status);
+  }
 
   return ticket;
 }
