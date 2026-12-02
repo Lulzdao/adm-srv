@@ -626,3 +626,20 @@ test("автор не видит, что заявку отложили: для �
   assert.strictEqual((await админ.get("/api/tickets?status=deferred")).json.total, 1);
   assert.strictEqual((await админ.get("/api/tickets?status=")).json.total, 0);
 });
+
+test("отложенные — только у ИТ: заявку ХОЗ отложить нельзя, у исполнителя ХОЗ вкладки нет", async (t) => {
+  const { app, заявитель } = await stand(t);
+  const хоз = (await заявитель.post("/api/tickets", { title: "Течёт кран", category: "ХОЗ", room: "105" })).json.id;
+  const админ = client(app.url);
+  await админ.login("!ит");
+  const r = await админ.patch(`/api/tickets/${хоз}`, { status: "deferred" });
+  assert.strictEqual(r.status, 400, r.text);
+  assert.match(r.json.error, /только заявки отдела ИТ/);
+  assert.strictEqual((await админ.patch(`/api/tickets/${хоз}`, { status: "progress" })).status, 200, "остальные статусы — как раньше");
+
+  const хозяйственник = client(app.url);
+  await хозяйственник.login("!хоз");
+  assert.strictEqual((await хозяйственник.get("/api/tickets?status=deferred")).json.total, 0);
+  assert.deepStrictEqual((await хозяйственник.get("/api/tickets?status=")).json.tickets.map((x) => x.id), [хоз]);
+  assert.strictEqual((await хозяйственник.patch(`/api/tickets/${хоз}`, { status: "deferred" })).status, 400);
+});

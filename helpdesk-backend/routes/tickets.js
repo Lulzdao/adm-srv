@@ -39,6 +39,10 @@ const effectiveStatus = (t) => (t.deferred && t.status !== "closed" ? "deferred"
 // Автору и остальным отложенная заявка показывается «в работе»: для сотрудника она по-прежнему
 // выполняется, а то, что её отложили, — внутренняя кухня исполнителей.
 const viewStatus = (status, manages) => (status === "deferred" && !manages ? "progress" : status);
+// Откладывать можно только заявки отдела ИТ: отложенные нужны только ему. У ИТ208, ХОЗ, ЕГРПО и
+// остальных ни статуса «Отложена», ни вкладки «Отложенные» нет.
+const DEFER_ROLE = "it";
+const canDefer = (category) => roleOfDept(category) === DEFER_ROLE;
 const PRIORITIES = new Set(["low", "medium", "high", "critical"]);
 
 // Идентификатор заявки в URL — только положительное целое. Проверять
@@ -298,7 +302,7 @@ module.exports = function ticketRoutes(db) {
 
     // Вкладка «Отложенные» — только во «Входящих» исполнителя и администратора. В «Моих заявках» и у
     // сотрудника без отдела отложенные лежат в открытых и выглядят «в работе» (см. viewStatus).
-    const deferredTab = mine !== "1" && (Boolean(user.is_admin) || userDepts(user).length > 0);
+    const deferredTab = mine !== "1" && (Boolean(user.is_admin) || userDepts(user).some(canDefer));
     if (status === "archive") { clauses.push("t.status = 'closed'"); }
     else if (status === "deferred") { clauses.push(deferredTab ? "t.status != 'closed' AND t.deferred = 1" : "0"); }
     else if (status === "progress" && !deferredTab) { clauses.push("t.status != 'closed' AND (t.status = 'progress' OR t.deferred = 1)"); }
@@ -489,6 +493,9 @@ module.exports = function ticketRoutes(db) {
 
     if (status !== undefined && !STATUSES.has(status)) {
       return res.status(400).json({ error: "Недопустимый статус заявки" });
+    }
+    if (status === "deferred" && effectiveStatus(ticket) !== "deferred" && !canDefer(ticket.category)) {
+      return res.status(400).json({ error: "Откладывать можно только заявки отдела ИТ" });
     }
     if (priority !== undefined && !PRIORITIES.has(priority)) {
       return res.status(400).json({ error: "Недопустимый приоритет заявки" });
