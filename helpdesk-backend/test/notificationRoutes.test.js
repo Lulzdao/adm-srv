@@ -53,6 +53,7 @@ test("раздел «Оповещения» открыт только админ
     ["get", "/api/notifications/smtp"], ["put", "/api/notifications/smtp", { host: "evil" }],
     ["get", "/api/notifications/schedule"], ["get", "/api/notifications/deliveries"],
     ["post", "/api/notifications/deliveries/retry", {}],
+    ["post", "/api/notifications/deliveries/clear", {}],
   ];
   for (const кто of [исполнитель, сотрудник]) {
     for (const [метод, адрес, тело] of адреса) {
@@ -305,4 +306,60 @@ test("история отправок — по страницам по 10 стр
   const p3 = (await админ.get("/api/notifications/deliveries?page=3&limit=10")).json;
   assert.deepStrictEqual(p3.deliveries.map((d) => d.address), ["r3@example.test", "r2@example.test", "r1@example.test"]);
   assert.strictEqual((await админ.get("/api/notifications/deliveries?page=99")).json.page, 3, "за краем — последняя страница");
+});
+
+test("очередь: видно, сколько ждёт, и её можно очистить — письма не уходят и после починки почты", async (t) => {
+  const { db, админ, сотрудник } = await stand(t);
+  await админ.put(`/api/notifications/kinds/${encodeURIComponent("ticket_new:it")}`, { emails: "dezhurny@example.test, vtoroy@example.test" });
+  await новаяЗаявка(сотрудник, "Пока почты нет — 1");
+  await новаяЗаявка(сотрудник, "Пока почты нет — 2");
+  await until(async () => (await админ.get("/api/notifications/deliveries")).json.queued === 4);
+
+  const r = await админ.post("/api/notifications/deliveries/clear", {});
+  assert.strictEqual(r.json.cleared, 4);
+  assert.strictEqual((await админ.get("/api/notifications/deliveries")).json.queued, 0);
+  // Отметки в платформе (бейдж «Входящих») и сами события на месте.
+  assert.ok(db.prepare("SELECT COUNT(*) n FROM notification_deliveries WHERE channel = 'inapp'").get().n > 0);
+  assert.strictEqual((await админ.get("/api/notifications/feed?kind=ticket_new:it")).json.events.length, 2);
+
+  const smtp = await startFakeSmtp();
+  t.after(() => smtp.close());
+  await админ.put("/api/notifications/smtp", { host: "127.0.0.1", port: smtp.port, secure: false, from: "it@example.test" });
+  assert.strictEqual((await админ.post("/api/notifications/deliveries/retry", {})).json.retried, 0);
+  await new Promise((res) => setTimeout(res, 200));
+  assert.strictEqual(smtp.messages.length, 0, "очищенное не должно уйти даже кнопкой «Повторить»");
+
+  const аудит = db.prepare("SELECT summary FROM admin_audit ORDER BY id DESC LIMIT 5").all().map((x) => x.summary);
+  assert.ok(аудит.some((x) => /очередь очищена — удалено 4/.test(x)), аудит.join(" | "));
+});
+
+test("выключатель «Письма»: вид оповещения без писем, уведомления в платформе остаются; у задач — канал", async (t) => {
+  const { db, админ, сотрудник } = await stand(t);
+  const smtp = await startFakeSmtp();
+  t.after(() => smtp.close());
+  await админ.put("/api/notifications/smtp", { host: "127.0.0.1", port: smtp.port, secure: false, from: "it@example.test" });
+  const вид = `/api/notifications/kinds/${encodeURIComponent("ticket_new:it")}`;
+  await админ.put(вид, { emails: "dezhurny@example.test" });
+
+  const kinds = (await админ.get("/api/notifications/kinds")).json.kinds;
+  assert.strictEqual(kinds.find((k) => k.kind === "ticket_new:it").emailEnabled, true, "по умолчанию письма включены");
+  assert.strictEqual(kinds.find((k) => k.kind === "ticket_resolved").emailEnabled, true, "и у писем автору заявки");
+  assert.strictEqual(kinds.find((k) => k.kind === "task_due").emailEnabled, null, "у задач — канал, не выключатель");
+
+  const r = await админ.put(вид, { emailEnabled: false });
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual(r.json.settings.emailEnabled, false);
+  assert.strictEqual(r.json.settings.emails, "dezhurny@example.test", "список адресов не стёрся");
+  assert.strictEqual((await админ.put(вид, { emailEnabled: "нет" })).status, 400);
+  assert.strictEqual((await админ.put("/api/notifications/kinds/task_due", { emailEnabled: false })).status, 400);
+
+  await новаяЗаявка(сотрудник, "Без писем");
+  await new Promise((res) => setTimeout(res, 300));
+  assert.strictEqual(smtp.messages.length, 0);
+  assert.strictEqual(db.prepare("SELECT COUNT(*) n FROM notification_deliveries WHERE channel = 'email'").get().n, 0);
+  assert.ok(db.prepare("SELECT COUNT(*) n FROM notification_deliveries WHERE channel = 'inapp'").get().n > 0, "бейдж «Входящих» работает");
+
+  await админ.put(вид, { emailEnabled: true });
+  await новаяЗаявка(сотрудник, "Снова с письмами");
+  await until(() => smtp.messages.length === 1);
 });

@@ -109,6 +109,7 @@ function initDb() {
     migrateStatuses(db);
     migrateDeliveryChannels(db, schema);
     migrateNotificationChannels(db);
+    migrateNotificationEmailEnabled(db);
     migrateUserGroups(db);
     migrateMailBoxes(db);
     dropAssistantExtras(db);
@@ -291,6 +292,14 @@ function migrateNotificationChannels(db) {
   const columns = db.prepare("PRAGMA table_info(notification_settings)").all().map((c) => c.name);
   if (columns.includes("channels")) return;
   db.exec("ALTER TABLE notification_settings ADD COLUMN channels TEXT");
+}
+
+// Выключатель писем по категории (панель: «Какие письма отправлять»). NULL — слать,
+// как было до появления колонки.
+function migrateNotificationEmailEnabled(db) {
+  const columns = db.prepare("PRAGMA table_info(notification_settings)").all().map((c) => c.name);
+  if (columns.includes("email_enabled")) return;
+  db.exec("ALTER TABLE notification_settings ADD COLUMN email_enabled INTEGER");
 }
 
 // Группы AD у пользователя — для прав Ассистента. Заполнятся при следующем

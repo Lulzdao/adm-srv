@@ -75,7 +75,7 @@ const RULES = [
   { m: "DELETE", re: /^\/api\/certificates\/trusted\/([^/]+)$/, text: ({ p }) => `Удалён доверенный корень ${p[1]}` },
 
   { m: "PUT", re: /^\/api\/notifications\/kinds\/([^/]+)$/, text: ({ p }) => `Оповещения: изменена категория «${kindLabel(p[1])}»`,
-    details: ({ body }) => ({ ...named(body, { enabled: "включено", emails: "адреса", thresholds: "пороги", channels: "каналы" }),
+    details: ({ body }) => ({ ...named(body, { enabled: "включено", emailEnabled: "письма", emails: "адреса", thresholds: "пороги", channels: "каналы" }),
       ...(body.subject_tpl !== undefined || body.subjectTpl !== undefined ? { "тема письма": "изменена" } : {}),
       ...(body.body_tpl !== undefined || body.bodyTpl !== undefined ? { "текст письма": "изменён" } : {}) }) },
   { m: "POST", re: /^\/api\/notifications\/kinds\/[^/]+\/preview$/, skip: true },
@@ -89,6 +89,7 @@ const RULES = [
     details: ({ body }) => ({ ...(body.days !== undefined ? { "за сколько дней заводить": body.days } : {}),
       ...(Array.isArray(body.assignees) ? { "ответственных": body.assignees.length } : {}) }) },
   { m: "POST", re: /^\/api\/notifications\/deliveries\/retry$/, text: () => "Оповещения: повтор отправки неушедших писем" },
+  { m: "POST", re: /^\/api\/notifications\/deliveries\/clear$/, text: ({ out }) => `Оповещения: очередь очищена${out && out.cleared !== undefined ? ` — удалено ${out.cleared}` : ""}` },
 
   { m: "PUT", re: /^\/api\/mailings\/settings$/, text: () => "Рассылки: настройки изменены",
     details: ({ body }) => named(body, { host: "сервер", port: "порт", secure: "шифрование", delayMs: "пауза между письмами, мс", signature: "подпись", allowOwn: "свой ящик разрешён" }) },

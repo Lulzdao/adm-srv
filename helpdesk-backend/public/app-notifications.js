@@ -365,6 +365,16 @@ async function renderNotifSmtp(page, kinds, iskra = { available: false, why: "" 
         </div>
       </div>
 
+      <div class="card" style="margin-bottom:20px;" id="emailKinds">
+        <div class="section-label">Какие письма отправлять</div>
+        <div style="font-size:12px;color:var(--ink-soft);margin-bottom:6px;max-width:820px;">
+          Снятая галочка — письма этого вида не уходят никому. Уведомления в платформе и лента ИТ
+          остаются, как были. Уже ожидающие в очереди письма этого вида тоже не уйдут.
+          Изменения сохраняются сразу.${taskKinds.length ? " Письма по задачам включаются ниже, в «Задачи: куда доставлять» (канал «Почта»)." : ""}
+        </div>
+        ${kinds.filter(k => k.emailEnabled !== null && k.emailEnabled !== undefined).map(emailKindRowHtml).join("")}
+      </div>
+
       <div class="card" style="margin-bottom:20px;">
         <div class="section-label">Кому уходят письма</div>
         <div style="font-size:12px;color:var(--ink-soft);margin-bottom:14px;">
@@ -400,8 +410,10 @@ async function renderNotifSmtp(page, kinds, iskra = { available: false, why: "" 
 
       <div class="card">
         <div class="section-label">Последние отправки</div>
-        <div style="display:flex;gap:10px;align-items:center;margin-bottom:6px;">
+        <div style="display:flex;gap:10px;align-items:center;margin-bottom:6px;flex-wrap:wrap;">
           <button class="btn btn-ghost" id="smRetry">Повторить неотправленные</button>
+          <button class="btn btn-ghost" id="smClear" style="display:none;">Очистить очередь</button>
+          <span id="smQueued" style="font-size:12px;color:var(--ink-soft);"></span>
           <span id="smRetryMsg" style="font-size:12px;"></span>
         </div>
         <div id="smHist"><div class="spinner">Загрузка…</div></div>
@@ -417,6 +429,11 @@ async function renderNotifSmtp(page, kinds, iskra = { available: false, why: "" 
     let r;
     try { r = await api(`/notifications/deliveries?page=${histPage}&limit=10`); } catch (e) { box.innerHTML = `<div class="empty-state">${esc(e.message)}</div>`; return; }
     histPage = r.page;
+    // Очередь: сколько ждёт отправки. Кнопка очистки — только когда есть что чистить.
+    const queued = Number(r.queued) || 0;
+    page.querySelector("#smQueued").textContent = queued ? `В очереди: ${queued}` : "Очередь пуста";
+    page.querySelector("#smClear").style.display = queued ? "" : "none";
+    page.querySelector("#smClear").dataset.n = String(queued);
     box.innerHTML = r.deliveries.length ? r.deliveries.map(d => `
           <div style="padding:9px 0;border-top:1px solid var(--line-soft);font-size:12.5px;">
             <div style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;">
@@ -524,7 +541,39 @@ async function renderNotifSmtp(page, kinds, iskra = { available: false, why: "" 
     };
   });
 
+  // Выключатели писем по видам — сохраняются сразу, как каналы задач.
+  page.querySelectorAll("#emailKinds .ek-on").forEach(box => {
+    box.onchange = async () => {
+      const note = box.closest(".ek-row").querySelector(".ek-msg");
+      note.style.color = "var(--ink-soft)"; note.textContent = "Сохраняю…";
+      try {
+        const r = await api(`/notifications/kinds/${encodeURIComponent(box.dataset.kind)}`, {
+          method: "PUT", body: { emailEnabled: box.checked },
+        });
+        box.checked = r.settings.emailEnabled !== false;
+        note.style.color = "var(--green)"; note.textContent = box.checked ? "Письма включены" : "Письма выключены";
+      } catch (e) {
+        box.checked = !box.checked;
+        note.style.color = "var(--red)"; note.textContent = e.message;
+      }
+    };
+  });
+
   const retryMsg = page.querySelector("#smRetryMsg");
+
+  // Очистить очередь: после простоя почты в ней копятся сотни устаревших писем,
+  // и повтор разослал бы их все разом.
+  page.querySelector("#smClear").onclick = async () => {
+    const n = Number(page.querySelector("#smClear").dataset.n) || 0;
+    if (!(await uiConfirm(`Удалить из очереди ${n} неотправленных писем и сообщений в «Искру»? Они не уйдут никогда. Сами события и уведомления в платформе останутся.`, { ok: "Очистить", danger: true }))) return;
+    retryMsg.style.color = "var(--ink-soft)"; retryMsg.textContent = "Очищаю…";
+    try {
+      const r = await api("/notifications/deliveries/clear", { method: "POST", body: {} });
+      retryMsg.style.color = "var(--green)"; retryMsg.textContent = `Удалено из очереди: ${r.cleared}`;
+      histPage = 1; loadHistory();
+    } catch (e) { retryMsg.style.color = "var(--red)"; retryMsg.textContent = e.message; }
+  };
+
   page.querySelector("#smRetry").onclick = async () => {
     retryMsg.style.color = "var(--ink-soft)"; retryMsg.textContent = "Отправляю…";
     try {
@@ -729,6 +778,22 @@ function wireTaskChannels(host) {
       } catch (e) { say(e.message, "var(--red)"); }
     };
   });
+}
+
+// Строка выключателя писем: вид оповещения, кому он уходит и галочка «Письма».
+function emailKindRowHtml(k) {
+  const who = k.recipients === "author" ? "автору заявки"
+    : k.recipients === "borrow" ? `тем же, кто в списке «${k.borrowedFrom || ""}»`
+    : "по списку адресов";
+  return `
+    <div class="ek-row" style="padding:10px 0;border-top:1px solid var(--line-soft);display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+      <span style="font-size:13px;font-weight:600;min-width:220px;">${esc(k.label)}</span>
+      <span style="font-size:12px;color:var(--ink-soft);flex:1;min-width:160px;">${esc(who)}${k.enabled ? "" : " · категория выключена целиком"}</span>
+      <span class="ek-msg" style="font-size:12px;"></span>
+      <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;flex-shrink:0;">
+        <input type="checkbox" class="ek-on" data-kind="${esc(k.kind)}" ${k.emailEnabled ? "checked" : ""} /> Письма
+      </label>
+    </div>`;
 }
 
 function derivedRowHtml(k) {

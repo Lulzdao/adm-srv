@@ -52,7 +52,22 @@ function settingsFor(db, kind) {
     // Каналы — только у категорий, где их выбирают (задачи). null у остальных:
     // там каналы зашиты в код и этим полем не управляются.
     channels: def.channels ? parseChannels(row.channels === null || row.channels === undefined ? def.channels : row.channels) : null,
+    // Письма по категории — выключатель в панели. У задач почта — один из каналов
+    // (channels), отдельный выключатель им не нужен.
+    emailEnabled: row.email_enabled === undefined || row.email_enabled === null ? true : Boolean(row.email_enabled),
   };
+}
+
+/**
+ * Можно ли сейчас отправить по категории в этот канал. Проверяется и при
+ * создании события, и перед каждой отправкой из очереди: категорию могли
+ * выключить, пока письма ждали недоступный почтовый сервер.
+ */
+function channelAllowed(s, channel) {
+  if (!s || !s.enabled) return false;
+  if (s.channels && !s.channels.has(channel)) return false;
+  if (channel === "email" && !s.emailEnabled) return false;
+  return true;
 }
 
 /** «email, iskra» -> Set(["email","iskra"]); неизвестные каналы отбрасываются. */
@@ -196,7 +211,7 @@ function emit(db, {
     }
   }
 
-  const wantEmail = !ch || ch.has("email");
+  const wantEmail = channelAllowed(s, "email");
   const addresses = wantEmail ? [...new Set(resolveEmails(db, kind, { department, authorUserId, userIds: people }))] : [];
   for (const address of addresses) {
     addDelivery.run(eventId, "email", null, address, "pending");
@@ -250,6 +265,7 @@ async function deliverPending(db, eventId, subject, text) {
     ).all(eventId);
 
     for (const row of rows) {
+      if (!stillPending(db, row.id)) continue;
       const result = await sendOne(db, row.channel, row.address, subject, text);
       writeOutcome(db, row.id, result);
       if (!result.ok) {
@@ -258,6 +274,15 @@ async function deliverPending(db, eventId, subject, text) {
     }
   });
 }
+
+// Строку могли убрать из очереди («Очистить очередь» в панели), пока шла
+// отправка предыдущих: выборка сделана заранее, а писем бывает сотня подряд.
+function stillPending(db, deliveryId, alsoFailed = false) {
+  const row = db.prepare("SELECT status FROM notification_deliveries WHERE id = ?").get(deliveryId);
+  return Boolean(row && (row.status === "pending" || (alsoFailed && row.status === "failed")));
+}
+
+const DISABLED_ERROR = "Не отправлено: эти оповещения выключены в настройках";
 
 /**
  * Одна отправка по каналу. В «Искру» уходит тема и текст одним сообщением:
@@ -341,6 +366,12 @@ async function retryPending(db, { includeFailed = false, limit = 100 } = {}) {
     for (const row of rows) {
       const s = settingsFor(db, row.kind);
       if (!s) continue;
+      if (!stillPending(db, row.id, includeFailed)) continue;
+      // Категорию выключили, пока письмо ждало: не шлём и помечаем, почему.
+      if (!channelAllowed(s, row.channel)) {
+        writeOutcome(db, row.id, { ok: false, retriable: false, error: DISABLED_ERROR });
+        continue;
+      }
       let payload = {};
       try { payload = JSON.parse(row.payload || "{}"); } catch { /* повреждённый payload не повод падать */ }
       const result = await sendOne(db, row.channel, row.address, render(s.subjectTpl, payload), renderBody(s.bodyTpl, payload));
@@ -350,4 +381,17 @@ async function retryPending(db, { includeFailed = false, limit = 100 } = {}) {
   });
 }
 
-module.exports = { emit, settingsFor, resolveEmails, render, renderBody, retryPending, backfillDeliveries };
+/**
+ * Очистить очередь: удалить всё, что ждёт отправки письмом или в «Искру».
+ * Нужна после долгого простоя почты — иначе повтор разошлёт сотни устаревших
+ * писем. Удаляем, а не помечаем «не отправлено»: кнопка «Повторить
+ * неотправленные» перебирает и неудачные, и очередь вернулась бы одним нажатием.
+ * Сами события и отметки в платформе остаются.
+ */
+function clearQueue(db) {
+  return Number(db.prepare(
+    "DELETE FROM notification_deliveries WHERE channel IN ('email', 'iskra') AND status = 'pending'"
+  ).run().changes);
+}
+
+module.exports = { emit, settingsFor, channelAllowed, resolveEmails, render, renderBody, retryPending, backfillDeliveries, clearQueue };

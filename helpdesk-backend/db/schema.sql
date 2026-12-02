@@ -197,6 +197,9 @@ CREATE TABLE IF NOT EXISTS notification_settings (
   -- в config/notifications.js. Есть не у всех категорий: у заявок и сроков
   -- сертификатов каналы фиксированы, выбор появился вместе с задачами.
   channels TEXT,
+  -- Письма по категории: 0 — не слать (выключатель «Письма» в панели), NULL/1 — слать.
+  -- Остальные каналы (уведомление в платформе, «Искра») от него не зависят.
+  email_enabled INTEGER,
   updated_at TEXT,
   updated_by TEXT
 );
