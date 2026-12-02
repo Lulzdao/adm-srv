@@ -294,13 +294,13 @@ test("сводка для дашборда считается на сервер�
 //  запуске — иначе они выпали бы и из текущих, и из архива).
 // ---------------------------------------------------------------------------
 
-test("сервер принимает только три статуса", async (t) => {
+test("сервер принимает только известные статусы", async (t) => {
   const { app, ids, ticketId } = await stand(t);
   void ids;
   const админ = client(app.url);
   await админ.login("!ит");
 
-  for (const статус of ["new", "progress", "closed"]) {
+  for (const статус of ["new", "progress", "deferred", "closed"]) {
     const r = await админ.patch(`/api/tickets/${ticketId}`, { status: статус });
     assert.strictEqual(r.status, 200, `«${статус}» обязан приниматься: ${r.text}`);
   }
@@ -537,4 +537,55 @@ test("файл внутренней заметки не виден заявит�
   assert.strictEqual(глазамиАдмина.json.ticket.attachments.length, 1);
   const скачано = await fetch(`${app.url}/api/tickets/${ticketId}/attachments/${файл.json.id}`, { headers: { Cookie: админ.cookie } });
   assert.strictEqual(скачано.status, 200);
+});
+
+test("отложенные: своя вкладка, с открытыми не смешиваются; переходы и история", async (t) => {
+  const { db, app, ticketId } = await stand(t);
+  const админ = client(app.url);
+  await админ.login("!ит");
+  const вкладка = async (статус) => (await админ.get(`/api/tickets?status=${статус}`)).json.tickets.map((x) => x.id);
+
+  await админ.patch(`/api/tickets/${ticketId}`, { status: "progress" });
+  const r = await админ.patch(`/api/tickets/${ticketId}`, { status: "deferred" });
+  assert.strictEqual(r.status, 200, r.text);
+  assert.strictEqual(r.json.status, "deferred", "карточка показывает «отложена»");
+  assert.deepStrictEqual(await вкладка(""), [], "в «Открытых» отложенной нет");
+  assert.deepStrictEqual(await вкладка("deferred"), [ticketId]);
+  assert.deepStrictEqual(await вкладка("archive"), []);
+  assert.strictEqual((await админ.get("/api/tickets?status=deferred")).json.tickets[0].status, "deferred");
+  assert.strictEqual((await админ.get("/api/tickets?status=progress")).json.total, 0, "точный фильтр «в работе» отложенную не берёт");
+  assert.strictEqual(db.prepare("SELECT status FROM tickets WHERE id = ?").get(ticketId).status, "progress",
+    "в базе статус прежний, «отложена» — отдельная отметка");
+
+  // Закрыли отложенную — в архиве, отметка снята.
+  await админ.patch(`/api/tickets/${ticketId}`, { status: "closed" });
+  assert.deepStrictEqual(await вкладка("archive"), [ticketId]);
+  assert.deepStrictEqual(await вкладка("deferred"), []);
+  assert.strictEqual(db.prepare("SELECT deferred FROM tickets WHERE id = ?").get(ticketId).deferred, 0);
+
+  // Отложили закрытую — снова открыта, в «Отложенных».
+  await админ.patch(`/api/tickets/${ticketId}`, { status: "deferred" });
+  assert.deepStrictEqual(await вкладка("deferred"), [ticketId]);
+  // Вернули в работу — в «Открытых».
+  await админ.patch(`/api/tickets/${ticketId}`, { status: "progress" });
+  assert.deepStrictEqual(await вкладка(""), [ticketId]);
+  assert.deepStrictEqual(await вкладка("deferred"), []);
+
+  const история = (await админ.get(`/api/tickets/${ticketId}`)).json.ticket.history
+    .map((h) => `${h.old_status || "-"}>${h.new_status}`);
+  assert.deepStrictEqual(история.slice(-5), ["new>progress", "progress>deferred", "deferred>closed", "closed>deferred", "deferred>progress"]);
+
+  // Повторное «отложить» уже отложенной — не новый переход.
+  await админ.patch(`/api/tickets/${ticketId}`, { status: "deferred" });
+  const n = db.prepare("SELECT COUNT(*) n FROM status_history WHERE ticket_id = ?").get(ticketId).n;
+  await админ.patch(`/api/tickets/${ticketId}`, { status: "deferred" });
+  assert.strictEqual(db.prepare("SELECT COUNT(*) n FROM status_history WHERE ticket_id = ?").get(ticketId).n, n);
+});
+
+test("отложили новую заявку без исполнителя — отложивший становится исполнителем", async (t) => {
+  const { app, ticketId } = await stand(t);
+  const админ = client(app.url);
+  await админ.login("!ит");
+  const r = await админ.patch(`/api/tickets/${ticketId}`, { status: "deferred" });
+  assert.strictEqual(r.json.assigned_to_name, "Админ Тестовый");
 });

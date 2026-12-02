@@ -30,7 +30,11 @@ const COMMENT_MAX = 5000;
 // вместо внятного 400 — а строка при этом успевала осесть в
 // status_history (у той таблицы CHECK нет) и потом отрисовывалась в
 // истории заявки на фронтенде.
-const STATUSES = new Set(["new", "progress", "closed"]);
+// deferred — «Отложена»: не значение колонки status, а отметка tickets.deferred у открытой
+// заявки (см. schema.sql). Наружу — как обычный статус, через EFFECTIVE_STATUS_SQL.
+const STATUSES = new Set(["new", "progress", "deferred", "closed"]);
+const EFFECTIVE_STATUS_SQL = "CASE WHEN t.deferred = 1 AND t.status != 'closed' THEN 'deferred' ELSE t.status END";
+const effectiveStatus = (t) => (t.deferred && t.status !== "closed" ? "deferred" : t.status);
 const PRIORITIES = new Set(["low", "medium", "high", "critical"]);
 
 // Идентификатор заявки в URL — только положительное целое. Проверять
@@ -80,14 +84,14 @@ const PRIORITY_LABEL = { low: "низкая", medium: "обычная", high: "�
 // значения в существующих базах переводятся при запуске (см. migrateStatuses в
 // db/init.js), а в истории заявок остаются как были — переписывать прошлое
 // незачем, для показа их подписи хранит клиент.
-const STATUS_LABEL = { new: "новая", progress: "в работе", closed: "закрыта" };
+const STATUS_LABEL = { new: "новая", progress: "в работе", deferred: "отложена", closed: "закрыта" };
 // Завершающий статус: у него своё письмо — «ваша заявка закрыта» читается
 // совсем не так, как «статус изменён на в работе».
 const DONE_STATUSES = new Set(["closed"]);
 
 function ticketPayload(db, ticketId) {
   const t = db.prepare(`
-    SELECT t.display_id, t.title, t.description, t.room, t.priority, t.status,
+    SELECT t.display_id, t.title, t.description, t.room, t.priority, ${EFFECTIVE_STATUS_SQL} AS status,
            c.name AS category, ${AUTHOR_NAME_SQL} AS created_by_name,
            assignee.full_name AS assigned_to_name
     FROM tickets t
@@ -256,7 +260,7 @@ module.exports = function ticketRoutes(db) {
   }
 
   // GET /api/tickets?status=&category=&q=&mine=1&page=N
-  // status: пусто = скрыть закрытые/отменённые; "archive" = только они;
+  // status: пусто = открытые, кроме отложенных; "deferred" = отложенные; "archive" = закрытые;
   // "all" = вообще без фильтра по статусу (для дашборда); конкретное
   // значение = точное совпадение.
   // mine=1 — "Мои заявки": строго то, что человек сам создал, независимо
@@ -288,8 +292,9 @@ module.exports = function ticketRoutes(db) {
     const params = {};
 
     if (status === "archive") { clauses.push("t.status = 'closed'"); }
-    else if (status && status !== "all") { clauses.push("t.status = @status"); params.status = status; }
-    else if (!status) { clauses.push("t.status != 'closed'"); }
+    else if (status === "deferred") { clauses.push("t.status != 'closed' AND t.deferred = 1"); }
+    else if (status && status !== "all") { clauses.push("t.status = @status AND t.deferred = 0"); params.status = status; }
+    else if (!status) { clauses.push("t.status != 'closed' AND t.deferred = 0"); }
 
     if (category) { clauses.push("c.name = @category"); params.category = category; }
     if (q) { clauses.push("(t.title LIKE @q OR t.display_id LIKE @q)"); params.q = `%${q}%`; }
@@ -354,7 +359,7 @@ module.exports = function ticketRoutes(db) {
     // которого нет в запросе («Unknown named parameter»), поэтому один объект
     // на оба запроса подать нельзя.
     const rows = db.prepare(`
-      SELECT t.id, t.display_id, t.title, t.priority, t.status, t.room, t.extension,
+      SELECT t.id, t.display_id, t.title, t.priority, ${EFFECTIVE_STATUS_SQL} AS status, t.room, t.extension,
              t.created_at, t.updated_at,
              c.name AS category,
              ${AUTHOR_NAME_SQL} AS created_by, creator.ad_login AS created_by_login,
@@ -491,17 +496,25 @@ module.exports = function ticketRoutes(db) {
       if (!assignee) return res.status(400).json({ error: "Такого исполнителя нельзя назначить на эту заявку" });
     }
 
-    if (status && status !== ticket.status) {
+    const current = effectiveStatus(ticket);
+    if (status && status !== current) {
       // Идентификатор записи в истории служит ключом от повторов: статус может
       // ходить туда-обратно (новая → в работе → новая), и каждый переход
       // заслуживает своего письма, а вот один переход — ровно одного.
       const hist = db.prepare("INSERT INTO status_history (ticket_id, old_status, new_status, changed_by) VALUES (?, ?, ?, ?)")
-        .run(ticket.id, ticket.status, status, user.id);
-      db.prepare("UPDATE tickets SET status = ?, updated_at = datetime('now'), closed_at = CASE WHEN ? = 'closed' THEN datetime('now') ELSE closed_at END WHERE id = ?")
-        .run(status, status, ticket.id);
+        .run(ticket.id, current, status, user.id);
+      if (status === "deferred") {
+        // Отложили — заявка остаётся открытой со своим статусом («новая» / «в работе»); отложили
+        // закрытую — она снова открыта, «в работе».
+        db.prepare("UPDATE tickets SET deferred = 1, status = CASE WHEN status = 'closed' THEN 'progress' ELSE status END, updated_at = datetime('now') WHERE id = ?")
+          .run(ticket.id);
+      } else {
+        db.prepare("UPDATE tickets SET status = ?, deferred = 0, updated_at = datetime('now'), closed_at = CASE WHEN ? = 'closed' THEN datetime('now') ELSE closed_at END WHERE id = ?")
+          .run(status, status, ticket.id);
+      }
 
-      // Взял заявку в работу — стал исполнителем, если ещё никто не назначен.
-      if (status === "progress" && !ticket.assigned_to) {
+      // Взял заявку в работу (или отложил) — стал исполнителем, если ещё никто не назначен.
+      if ((status === "progress" || status === "deferred") && !ticket.assigned_to) {
         db.prepare("UPDATE tickets SET assigned_to = ? WHERE id = ?").run(user.id, ticket.id);
       }
       // Закрыл, а исполнителя нет — исполнителем становится закрывший. Если
@@ -733,6 +746,7 @@ function getTicketDetail(db, id, viewer) {
     WHERE t.id = ?
   `).get(id);
   if (!ticket) return null;
+  ticket.status = effectiveStatus(ticket);
 
   // Отсев делает БД, а не вызывающий: забыть фильтр на одном из трёх вызовов
   // куда легче, чем не передать зрителя — а без него заметки не покажутся вовсе.
@@ -758,7 +772,7 @@ function getTicketDetail(db, id, viewer) {
   ticket.history = db.prepare(`
     SELECT sh.old_status, sh.new_status, sh.changed_at, u.full_name AS changed_by
     FROM status_history sh JOIN users u ON u.id = sh.changed_by
-    WHERE sh.ticket_id = ? ORDER BY sh.changed_at ASC
+    WHERE sh.ticket_id = ? ORDER BY sh.changed_at ASC, sh.id ASC
   `).all(id);
 
   return ticket;

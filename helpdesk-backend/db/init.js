@@ -117,6 +117,7 @@ function initDb() {
     migrateTaskPeriod(db);
     migrateNotesBoard(db);
     migrateTicketRequester(db);
+    migrateTicketDeferred(db);
     // Категории «Срок действия истёк» больше нет (о просрочке напоминает
     // задача на перевыпуск) — её настройки не нужны. События в ленте остаются.
     db.prepare("DELETE FROM notification_settings WHERE kind = 'expired'").run();
@@ -356,6 +357,12 @@ function migrateMailBoxes(db) {
  */
 /** Срок задачи периодом: «с … по …». Последний день остаётся в due_date. */
 // ФИО заявителя у заявки, поданной под общей аварийной учёткой (!user): сама учётка одна на всех.
+// Отметка «отложена» у заявки (вкладка «Отложенные»). Подробности — в schema.sql.
+function migrateTicketDeferred(db) {
+  const cols = db.prepare("PRAGMA table_info(tickets)").all().map((c) => c.name);
+  if (cols.length && !cols.includes("deferred")) db.exec("ALTER TABLE tickets ADD COLUMN deferred INTEGER NOT NULL DEFAULT 0");
+}
+
 function migrateTicketRequester(db) {
   const cols = db.prepare("PRAGMA table_info(tickets)").all().map((c) => c.name);
   if (cols.length && !cols.includes("requester_name")) db.exec("ALTER TABLE tickets ADD COLUMN requester_name TEXT");
