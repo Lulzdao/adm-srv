@@ -553,11 +553,13 @@ module.exports = function ticketRoutes(db) {
         `).run(ticket.id);
       }
 
-      // Письмо и отметка — автору, а он видит отложенную заявку «в работе» (viewStatus). Для него
-      // ничего не поменялось (в работе → отложена, отложена → в работе) — и событие не нужно.
+      // Письмо и отметка — автору, а он отложенную заявку видит «в работе» (viewStatus). Отложили
+      // заявку или вернули из отложенных — автору ничего не уходит, даже если для него «новая» стала
+      // «в работе» (просьба ИТ 02.12.2026). Закрытие отложенной — как обычно, письмо «заявка закрыта».
+      const touchesDeferred = !DONE_STATUSES.has(status) && (status === "deferred" || current === "deferred");
       const statusPayload = ticketPayload(db, ticket.id, { forAuthor: true });
       const byAuthor = ticket.created_by === user.id;
-      if (viewStatus(current, false) !== viewStatus(status, false)) emit(db, {
+      if (!touchesDeferred && viewStatus(current, false) !== viewStatus(status, false)) emit(db, {
         kind: DONE_STATUSES.has(status) ? "ticket_resolved" : "ticket_status",
         subject: ticketSubject(statusPayload),
         ticketId: ticket.id,
