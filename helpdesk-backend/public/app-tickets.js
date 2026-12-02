@@ -2,15 +2,24 @@
 // Обычный скрипт без сборщика — функции общие для всех файлов страницы (см. index.html: app.js
 // подключается первым, запуск — в нём по DOMContentLoaded, когда загружены все).
 // ====== Список заявок ======
-// Где человек был в списке: страница, открытые/закрытые, поиск, отдел — отдельно для
+// Где человек был в списке: страница, вкладка (открытые/отложенные/закрытые), поиск, отдел — отдельно для
 // «Входящих» и «Моих». Открыл заявку с пятой страницы, вернулся — снова на пятой, а не
 // на первой. Живёт, пока открыта вкладка: после обновления страницы начинать с начала
 // естественно.
 const listMemory = {};
 
+// Вкладки списка заявок и какой статус в API им соответствует (см. GET /api/tickets).
+const TICKET_TABS = [
+  { id: "open", label: "Открытые", status: "" },
+  { id: "deferred", label: "Отложенные", status: "deferred" },
+  { id: "closed", label: "Закрытые", status: "archive" },
+];
+// В какой вкладке живёт заявка с этим статусом.
+const ticketTab = (status) => (status === "closed" ? "closed" : status === "deferred" ? "deferred" : "open");
+
 // ====== Анимация заявок (общие функции — motion.js) ======
 // Открытие — копия строки вырастает в карточку (playTicketOpen). Закрытие и возврат в работу — копия
-// карточки «втягивается» в кнопку «Закрытые» / «Открытые» (flyInto), экран заявки растворяется в список.
+// карточки «втягивается» в кнопку своей новой вкладки — «Закрытые», «Отложенные», «Открытые» (flyInto), экран заявки растворяется в список.
 
 // row — копия строки, по которой щёлкнули, и её место ({ node, rect }); snap — копия списка. Сняты до
 // перерисовки. Копия строки вырастает до места карточки заявки; по дороге её содержимое сменяется
@@ -134,8 +143,10 @@ async function renderList(main, opts = {}) {
   // так отдаёт очередь одного его отдела, выбирать не из чего.
   const showDeptFilter = isAdmin && scope === "inbox";
 
-  const memory = listMemory[scope] || (listMemory[scope] = { page: 1, closed: false, q: "", dept: "" });
-  let closed = memory.closed; // открытые/закрытые — переключатель внутри страницы, не выпадающий список
+  const memory = listMemory[scope] || (listMemory[scope] = { page: 1, tab: "open", q: "", dept: "" });
+  // Открытые / Отложенные / Закрытые — переключатель внутри страницы, не выпадающий список.
+  // Отложенные — открытые заявки без срока: с новыми в «Открытых» они не смешиваются.
+  let tab = TICKET_TABS.some(t => t.id === memory.tab) ? memory.tab : "open";
   let q = memory.q;
   let page = memory.page;
 
@@ -183,8 +194,7 @@ async function renderList(main, opts = {}) {
     <div class="page">
       <div class="filters-row">
         <div class="toggle-group">
-          <button class="toggle-btn${closed ? "" : " active"}" data-closed="0">Открытые</button>
-          <button class="toggle-btn${closed ? " active" : ""}" data-closed="1">Закрытые</button>
+          ${TICKET_TABS.map(t => `<button class="toggle-btn${t.id === tab ? " active" : ""}" data-tab="${t.id}">${t.label}</button>`).join("")}
         </div>
         ${showDeptFilter ? `
         <select class="input" id="deptFilter">
@@ -206,7 +216,7 @@ async function renderList(main, opts = {}) {
   document.getElementById("searchInput").value = q;
 
   const remember = () => {
-    memory.page = page; memory.closed = closed; memory.q = q;
+    memory.page = page; memory.tab = tab; memory.q = q;
     if (showDeptFilter) memory.dept = document.getElementById("deptFilter").value;
   };
 
@@ -235,7 +245,7 @@ async function renderList(main, opts = {}) {
   const load = async () => {
     const params = new URLSearchParams();
     if (q) params.set("q", q);
-    params.set("status", closed ? "archive" : "");
+    params.set("status", TICKET_TABS.find(t => t.id === tab).status);
     if (scope === "mine") params.set("mine", "1");
     if (showDeptFilter) {
       const dept = document.getElementById("deptFilter").value;
@@ -304,7 +314,7 @@ async function renderList(main, opts = {}) {
   // списка к новому отношения не имеет.
   main.querySelectorAll(".toggle-btn").forEach(btn => {
     btn.onclick = () => {
-      closed = btn.dataset.closed === "1";
+      tab = btn.dataset.tab;
       main.querySelectorAll(".toggle-btn").forEach(b => b.classList.remove("active"));
       btn.classList.add("active");
       page = 1;
@@ -927,18 +937,17 @@ function renderDetail(main, ticket) {
     document.getElementById("statusSelect").onchange = async (e) => {
       try {
         await api(`/tickets/${ticket.id}`, { method: "PATCH", body: { status: e.target.value } });
-        const m = listMemory.inbox || (listMemory.inbox = { page: 1, closed: false, q: "", dept: "" });
-        // Закрыли — работа с заявкой окончена: назад к открытым входящим, за следующей; карточка
-        // улетает в «Закрытые». Вернули закрытую в работу — назад в список, откуда пришли, карточка
-        // улетает в «Открытые».
-        const closing = e.target.value === "closed";
-        const reopening = ticket.status === "closed" && !closing;
-        if (closing || reopening) {
-          if (closing) m.closed = false;
-          toast(closing ? `Заявка ${ticket.display_id} закрыта` : `Заявка ${ticket.display_id} снова открыта`);
+        const m = listMemory.inbox || (listMemory.inbox = { page: 1, tab: "open", q: "", dept: "" });
+        // Заявка сменила вкладку — карточка улетает в кнопку новой вкладки. Закрыли или отложили —
+        // назад в список, где заявка была (за следующей); вернули в открытые — в список, откуда пришли.
+        const from = ticketTab(ticket.status), to = ticketTab(e.target.value);
+        if (from !== to) {
+          if (to !== "open") m.tab = from;
+          const done = { closed: "закрыта", deferred: "отложена", open: from === "closed" ? "снова открыта" : "возвращена в открытые" };
+          toast(`Заявка ${ticket.display_id} ${done[to]}`);
           const card = snapshotEl(document.querySelector(".detail-main .card")), snap = snapshotMain();
           setView("inbox");
-          flyInto(card, document.querySelector(`.toggle-btn[data-closed="${closing ? 1 : 0}"]`), { snap });
+          flyInto(card, document.querySelector(`.toggle-btn[data-tab="${to}"]`), { snap });
           return;
         }
         const fresh = await reloadTicket(ticket.id);

@@ -268,6 +268,8 @@ const PRIORITIES = [
 const STATUSES = [
   { id: "new", label: "Новая" },
   { id: "progress", label: "В работе" },
+  // Отложена — открытая заявка без срока: своя вкладка «Отложенные», с новыми не смешивается.
+  { id: "deferred", label: "Отложена" },
   { id: "closed", label: "Закрыта" },
 ];
 // Подписи статусов, которых больше нет. Нужны ровно в одном месте — в истории
@@ -282,6 +284,7 @@ const statusLabel = (id) => (STATUSES.find(s => s.id === id) || {}).label || LEG
 const STATUS_COLORS = {
   new: ["var(--md-on-info-container)", "var(--md-info-container)"],
   progress: ["var(--md-on-secondary-container)", "var(--md-secondary-container)"],
+  deferred: ["var(--md-on-warn-container)", "var(--md-warn-container)"],
   closed: ["var(--md-on-neutral-container)", "var(--md-neutral-container)"],
 };
 

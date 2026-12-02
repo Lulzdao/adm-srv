@@ -77,7 +77,12 @@ CREATE TABLE IF NOT EXISTS tickets (
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   closed_at TEXT,
   due_at TEXT,
-  requester_name TEXT                   -- ФИО заявителя под общей аварийной учёткой (!user)
+  requester_name TEXT,                  -- ФИО заявителя под общей аварийной учёткой (!user)
+  -- «Отложена»: открытая заявка, которую выполняют без срока. Живёт во вкладке «Отложенные», а не
+  -- среди новых в «Открытых». Наружу отдаётся как статус deferred (см. EFFECTIVE_STATUS_SQL в
+  -- routes/tickets.js); отдельной колонкой, а не значением status — CHECK на status в SQLite не
+  -- изменить без пересборки таблицы со всеми ссылками на неё.
+  deferred INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS comments (
