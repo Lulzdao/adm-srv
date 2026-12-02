@@ -146,7 +146,10 @@ async function renderList(main, opts = {}) {
   const memory = listMemory[scope] || (listMemory[scope] = { page: 1, tab: "open", q: "", dept: "" });
   // Открытые / Отложенные / Закрытые — переключатель внутри страницы, не выпадающий список.
   // Отложенные — открытые заявки без срока: с новыми в «Открытых» они не смешиваются.
-  let tab = TICKET_TABS.some(t => t.id === memory.tab) ? memory.tab : "open";
+  // Вкладка «Отложенные» — только во «Входящих» исполнителя и администратора: автору отложенная
+  // заявка показывается «в работе» среди открытых (так же решает сервер, см. viewStatus).
+  const tabs = TICKET_TABS.filter(t => t.id !== "deferred" || (scope === "inbox" && isPrivileged));
+  let tab = tabs.some(t => t.id === memory.tab) ? memory.tab : "open";
   let q = memory.q;
   let page = memory.page;
 
@@ -194,7 +197,7 @@ async function renderList(main, opts = {}) {
     <div class="page">
       <div class="filters-row">
         <div class="toggle-group">
-          ${TICKET_TABS.map(t => `<button class="toggle-btn${t.id === tab ? " active" : ""}" data-tab="${t.id}">${t.label}</button>`).join("")}
+          ${tabs.map(t => `<button class="toggle-btn${t.id === tab ? " active" : ""}" data-tab="${t.id}">${t.label}</button>`).join("")}
         </div>
         ${showDeptFilter ? `
         <select class="input" id="deptFilter">

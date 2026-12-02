@@ -589,3 +589,40 @@ test("отложили новую заявку без исполнителя —
   const r = await админ.patch(`/api/tickets/${ticketId}`, { status: "deferred" });
   assert.strictEqual(r.json.assigned_to_name, "Админ Тестовый");
 });
+
+test("автор не видит, что заявку отложили: для него она «в работе» среди открытых", async (t) => {
+  const { db, app, заявитель, ticketId } = await stand(t);
+  const админ = client(app.url);
+  await админ.login("!ит");
+  const событияСтатуса = () => db.prepare("SELECT COUNT(*) n FROM notification_events WHERE kind = 'ticket_status' AND ticket_id = ?").get(ticketId).n;
+
+  // Новую отложили — автору это «в работе»: одно событие, со статусом «в работе».
+  await админ.patch(`/api/tickets/${ticketId}`, { status: "deferred" });
+  assert.strictEqual(событияСтатуса(), 1);
+  const payload = JSON.parse(db.prepare("SELECT payload FROM notification_events WHERE kind = 'ticket_status' AND ticket_id = ?").get(ticketId).payload);
+  assert.strictEqual(payload["статус"], "в работе", "в письме автору — «в работе», не «отложена»");
+
+  for (const адрес of ["/api/tickets?status=", "/api/tickets?status=&mine=1"]) {
+    const r = (await заявитель.get(адрес)).json;
+    assert.deepStrictEqual(r.tickets.map((x) => x.id), [ticketId], `${адрес}: отложенная — в открытых у автора`);
+    assert.strictEqual(r.tickets[0].status, "progress");
+  }
+  assert.strictEqual((await заявитель.get("/api/tickets?status=deferred")).json.total, 0, "вкладки «Отложенные» у автора нет");
+  assert.strictEqual((await заявитель.get("/api/tickets?status=progress")).json.total, 1);
+
+  const карточка = (await заявитель.get(`/api/tickets/${ticketId}`)).json.ticket;
+  assert.strictEqual(карточка.status, "progress");
+  assert.ok(карточка.history.every((h) => h.new_status !== "deferred" && h.old_status !== "deferred"), JSON.stringify(карточка.history));
+  assert.deepStrictEqual(карточка.history.map((h) => `${h.old_status}>${h.new_status}`), ["new>progress"]);
+
+  // Отложена → в работе: для автора ничего не поменялось — ни письма, ни строки в истории.
+  await админ.patch(`/api/tickets/${ticketId}`, { status: "progress" });
+  assert.strictEqual(событияСтатуса(), 1);
+  assert.strictEqual((await заявитель.get(`/api/tickets/${ticketId}`)).json.ticket.history.length, 1);
+
+  // Исполнитель при этом видит всё как есть.
+  await админ.patch(`/api/tickets/${ticketId}`, { status: "deferred" });
+  assert.strictEqual((await админ.get(`/api/tickets/${ticketId}`)).json.ticket.status, "deferred");
+  assert.strictEqual((await админ.get("/api/tickets?status=deferred")).json.total, 1);
+  assert.strictEqual((await админ.get("/api/tickets?status=")).json.total, 0);
+});
