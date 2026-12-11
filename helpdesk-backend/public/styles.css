@@ -1332,6 +1332,41 @@ textarea.input { font-family: inherit; resize: vertical; }
 .dropzone.dz-inline { margin-bottom: 0; padding: 15px 16px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dropzone.dz-inline.has-file { border-style: solid; color: var(--md-on-surface); }
 .as-table-wrap { overflow-x: auto; }
+
+/* Учёт техники: таблица, которую правят прямо в ячейках (app-tech.js) */
+.tech-table th.tech-th { cursor: pointer; user-select: none; }
+.tech-table th.tech-th:hover { color: var(--md-primary); }
+.tech-table th.tech-group { text-align: center; border-bottom: 1px solid var(--md-outline-variant); padding-bottom: 4px; }
+.tech-table th.tech-sub { text-transform: none; letter-spacing: 0; font-size: 12px; }
+.tech-table th.tech-wide { min-width: 200px; }
+.tech-sort { margin-left: 4px; font-size: 9px; }
+.tech-col-act { display: inline-flex; margin-left: 2px; vertical-align: middle; opacity: 0; transition: opacity .13s ease; }
+.tech-table th:hover .tech-col-act, .tech-col-act:focus-within { opacity: 1; }
+.tech-col-act .as-icon-btn { width: 24px; height: 24px; }
+.tech-table td { padding: 4px 4px; vertical-align: top; }
+.tech-table td.tech-meta { padding: 9px 10px 4px; font-size: 12px; }
+.tech-table td.tech-ro { padding: 9px 10px; white-space: pre-wrap; color: var(--md-on-surface-variant); }
+/* Кнопки строки — всегда у правого края, даже когда таблица шире экрана и её листают вбок. */
+.tech-table td.as-row-act, .tech-table th:last-child { position: sticky; right: 0; background: var(--md-surface-container-lowest); }
+.tech-table td.as-row-act { padding: 4px 6px; vertical-align: middle; box-shadow: -8px 0 8px -8px rgba(0, 0, 0, .18); }
+.tech-table tbody tr:hover td.as-row-act { background: var(--md-surface-container-low); }
+.tech-in {
+  display: block; width: 100%; min-width: 92px; box-sizing: border-box; padding: 6px 8px; margin: 0;
+  font: inherit; color: var(--md-on-surface); background: transparent;
+  border: 1px solid transparent; border-radius: var(--md-shape-xs, 6px); resize: none; overflow: hidden;
+  transition: border-color .13s ease, background .13s ease;
+}
+textarea.tech-in { min-width: 200px; line-height: 1.4; }
+.tech-in[data-f="host"], .tech-in[data-f="inv"] { min-width: 150px; }
+.tech-in[data-f="os"] { min-width: 180px; }
+textarea.tech-in[data-f^="c"] { min-width: 140px; }
+.tech-in[data-f="room_from"], .tech-in[data-f="room_to"] { min-width: 80px; }
+.tech-in:hover { border-color: var(--md-outline-variant); }
+.tech-in:focus { outline: none; border-color: var(--md-primary); background: var(--md-surface-container-lowest); }
+.tech-saved .tech-in { background: var(--md-success-container); }
+.tech-hist { display: flex; flex-direction: column; gap: 10px; max-height: 60vh; overflow-y: auto; }
+.tech-hist-row { display: grid; grid-template-columns: 118px 130px 1fr; gap: 12px; font-size: 13px; line-height: 1.45; }
+.tech-hist-who { color: var(--md-on-surface-variant); }
 .as-table .mono, .as-table .as-sub.mono { white-space: nowrap; }
 .as-note-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-top: 2px; }
 .as-note-row .as-note { flex: 1; min-width: 260px; }

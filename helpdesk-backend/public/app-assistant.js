@@ -7,13 +7,14 @@
 // Здесь же — форма заявки на доступ сотрудника: она живёт на экране «Новая
 // заявка» плиткой «Заявка на доступ», а её настройки (отделы и начальники,
 // отдел ИТ, программы) — в Настройках → Заявка на доступ. Файлы раздела: этот —
-// оболочка, заявка на доступ, настройки; app-acts.js — акты; app-mailings.js —
-// рассылки.
+// оболочка, заявка на доступ, настройки; app-acts.js — акты; app-tech.js — учёт
+// техники; app-mailings.js — рассылки.
 //
 // Всё, что пришло из базы, — в разметку только через esc().
 
 const ASSISTANT_VIEWS = [
   { id: "asst:acts", label: "Акты", icon: "receipt" },
+  { id: "asst:tech", label: "Учёт техники", icon: "monitor" },
   { id: "asst:mail", label: "Рассылки", icon: "mail" },
 ];
 
@@ -26,6 +27,7 @@ async function asstRefs(force) {
 function renderAssistant(main, sub) {
   clearViewPoll();
   if (sub === "acts") return renderAsstActs(main);
+  if (sub === "tech") return renderAsstTech(main);
   if (sub === "mail") return state.mailOpenId ? renderMailing(main, state.mailOpenId) : renderMailings(main);
 }
 

@@ -626,7 +626,7 @@ function viewExists(view) {
   // Рассылки — всем; акты — администраторам и исполнителям.
   if (view.startsWith("asst:")) {
     if (!ASSISTANT_VIEWS.some((v) => v.id === view)) return false;
-    if (view === "asst:acts") return canActs(u);
+    if (view === "asst:acts" || view === "asst:tech") return canActs(u);
     return true;
   }
   // Бюллетени — участникам групп бюллетеней.
