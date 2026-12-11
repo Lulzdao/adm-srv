@@ -187,8 +187,24 @@ function sheetXml({ title, subtitle, columns, rows, footer }) {
   if (title) line([title], 3);
   if (subtitle) line([subtitle], 0);
   if (title || subtitle) line([], 0);
-  const headRow = r + 1;
-  line(columns.map((c) => c.title), 1);
+  // Столбцы с общим group — двухэтажная шапка: сверху название группы на все её
+  // столбцы, под ним свои; у столбцов без группы заголовок на оба этажа.
+  const merges = [];
+  if (columns.some((c) => c.group)) {
+    const top = r + 1;
+    line(columns.map((c, i) => (!c.group ? c.title : columns[i - 1] && columns[i - 1].group === c.group ? "" : c.group)), 1);
+    line(columns.map((c) => (c.group ? c.title : "")), 1);
+    columns.forEach((c, i) => {
+      if (!c.group) { merges.push(`${colLetter(i)}${top}:${colLetter(i)}${top + 1}`); return; }
+      if (columns[i - 1] && columns[i - 1].group === c.group) return;
+      let end = i;
+      while (columns[end + 1] && columns[end + 1].group === c.group) end++;
+      if (end > i) merges.push(`${colLetter(i)}${top}:${colLetter(end)}${top}`);
+    });
+  } else {
+    line(columns.map((c) => c.title), 1);
+  }
+  const headRow = r;
   for (const row of rows) line(row, 2);
   for (const f of footer || []) line(f, 0);
 
@@ -198,6 +214,7 @@ function sheetXml({ title, subtitle, columns, rows, footer }) {
     + '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
     + `<sheetViews><sheetView workbookViewId="0">${pane}</sheetView></sheetViews>`
     + `<cols>${cols}</cols><sheetData>${out.join("")}</sheetData>`
+    + (merges.length ? `<mergeCells count="${merges.length}">${merges.map((m) => `<mergeCell ref="${m}"/>`).join("")}</mergeCells>` : "")
     + '<pageMargins left="0.5" right="0.5" top="0.6" bottom="0.6" header="0.3" footer="0.3"/>'
     + '<pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/>'
     + "</worksheet>";
@@ -205,7 +222,8 @@ function sheetXml({ title, subtitle, columns, rows, footer }) {
 
 /**
  * Книга из одного или нескольких листов.
- * sheets: [{ name, title?, subtitle?, columns: [{title, width}], rows: [[...]], footer?: [[...]] }]
+ * sheets: [{ name, title?, subtitle?, columns: [{title, width, group?}], rows: [[...]], footer?: [[...]] }]
+ * Соседние столбцы с одинаковым group получают общий заголовок над своими.
  * Числа пишутся числами (их можно складывать в Excel), остальное — текстом.
  */
 function buildXlsx(sheets, now = new Date()) {

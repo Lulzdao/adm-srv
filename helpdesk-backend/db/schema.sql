@@ -373,6 +373,55 @@ CREATE TABLE IF NOT EXISTS asst_acts (
 );
 CREATE INDEX IF NOT EXISTS idx_asst_acts_year ON asst_acts(year, num);
 
+-- Учёт техники (Ассистент): общая таблица отдела ИТ, её ведут одновременно.
+-- Строка — единица техники; «откуда / куда» — кабинеты передачи. Имена таблиц
+-- новые нарочно: прежние asst_equipment / asst_journal / asst_transfers удаляет
+-- dropAssistantExtras (db/init.js).
+--
+-- rev — общий счётчик изменений по строкам и столбцам: экран раз в несколько
+-- секунд спрашивает «что новее моего rev», и, пока никто ничего не менял,
+-- таблица заново не приходит. Удаление — пометка deleted_at (строку можно
+-- вернуть), столбцы — так же (их значения в extra остаются).
+CREATE TABLE IF NOT EXISTS tech_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  host TEXT,                        -- имя хоста
+  os TEXT,                          -- версия системы
+  inv TEXT,                         -- инвентарный номер
+  room_from TEXT,                   -- кабинет: откуда передаётся
+  room_to TEXT,                     -- кабинет: куда
+  note TEXT,
+  extra TEXT,                       -- JSON {id столбца: значение} — добавленные столбцы
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_by INTEGER REFERENCES users(id),
+  updated_at TEXT,
+  deleted_by INTEGER REFERENCES users(id),
+  deleted_at TEXT,
+  rev INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS tech_columns (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  position INTEGER NOT NULL DEFAULT 0,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  deleted_at TEXT,
+  rev INTEGER NOT NULL DEFAULT 0
+);
+-- Кто что поменял в строке: при одновременной работе это единственный способ
+-- узнать, откуда взялось значение. field — host/os/… или c<id> столбца.
+CREATE TABLE IF NOT EXISTS tech_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id INTEGER NOT NULL REFERENCES tech_items(id) ON DELETE CASCADE,
+  user_id INTEGER REFERENCES users(id),
+  at TEXT NOT NULL DEFAULT (datetime('now')),
+  action TEXT NOT NULL,             -- create | edit | delete | restore
+  field TEXT,
+  old_value TEXT,
+  new_value TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_tech_history_item ON tech_history(item_id, id);
+
 -- Общие ящики рассылок: у каждого отдела свой. Логин — сам адрес; пароль —
 -- пароль приложения (почта не пускает программы по обычному). ad_group —
 -- группа домена, участникам которой ящик виден; пусто — виден всем.
