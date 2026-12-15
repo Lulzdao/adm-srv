@@ -311,8 +311,9 @@ CREATE TABLE IF NOT EXISTS asst_depts (
   sort INTEGER NOT NULL DEFAULT 0
 );
 
--- Люди, которые появляются в документах: руководитель, заместитель,
--- начальник ОИРиТ (утверждает акты), составители актов, комиссия по списанию.
+-- Люди, которые появляются в документах: руководитель (утверждает акты) и
+-- админы ИТ (составляют и подписывают акты). Роли deputy, it_chief, chair и
+-- member убраны — их строки удаляет dropAssistantExtras (db/init.js).
 CREATE TABLE IF NOT EXISTS asst_people (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   role TEXT NOT NULL CHECK (role IN ('boss', 'deputy', 'it_chief', 'responsible', 'chair', 'member')),

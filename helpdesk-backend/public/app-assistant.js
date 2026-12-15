@@ -319,8 +319,8 @@ const ASST_DICTS = {
   },
   people: {
     title: "Подписанты актов", add: "Добавить",
-    sub: "Руководитель — в «УТВЕРЖДАЮ» актов; составители выбираются при составлении акта; комиссия — в акте на списание. Начальник отдела ИТ берётся из справочника отделов (Настройки → Заявка на доступ)",
-    cols: [["role", "Роль"], ["name", "Фамилия И.О."], ["post", "Должность"]],
+    sub: "Админы ИТ выбираются в актах в «Составил» (в акте на списание — ещё «Вторая подпись»); подписи в акте идут по «Порядку»: меньше — выше. Руководитель — в «УТВЕРЖДАЮ» актов на ремонт и ведомости. Начальник отдела ИТ берётся из справочника отделов (Настройки → Заявка на доступ)",
+    cols: [["role", "Роль"], ["name", "Фамилия И.О."], ["post", "Должность"], ["sort", "Порядок"]],
     fields: [
       ["role", "Роль *", "", "role"], ["name", "Фамилия И.О. *", "Иванов И.И."], ["name_dat", "Фамилия И.О. — кому?", "Иванову И.И."],
       ["post", "Должность", "Руководитель"], ["post_dat", "Должность — кому?", "Руководителю"], ["sort", "Порядок", "0"],
@@ -350,7 +350,12 @@ async function renderAsstSettings(box, tab) {
   try {
     const general = ["general", "people"].includes(tab) ? await api("/assistant/settings/general") : null;
     if (tab === "general") return asstSettingsGeneral(box, general);
-    if (tab === "people") return asstDictEditor(box, "people", general);
+    if (tab === "people") {
+      box.innerHTML = `<div id="asItAdm"></div><div id="asPeople"></div>`;
+      const again = () => renderAsstSettings(box, "people");
+      const people = await asstDictEditor(box.querySelector("#asPeople"), "people", general, again);
+      return asstItAdminsHint(box.querySelector("#asItAdm"), general, people, again);
+    }
     if (tab === "rules") {
       box.innerHTML = `<div id="asD1"></div><div id="asD2" style="margin-top:28px"></div>`;
       await asstDictEditor(box.querySelector("#asD1"), "rules", general);
@@ -367,12 +372,8 @@ function asstSettingsGeneral(box, g) {
   box.innerHTML = `
     <div class="form-narrow" style="margin:0;max-width:760px">
       <div class="form-card">
-        <div class="form-row" style="margin-bottom:0">
-          <div><div class="field-label">Организация — как в документах</div><input class="field-input" id="gOrg" value="${esc(g.orgName)}"></div>
-          <div><div class="field-label">Первый номер акта в ${g.year} году</div>
-            <input class="field-input" id="gStart" type="number" min="1" value="${g.actStart}" style="max-width:160px;margin-bottom:4px">
-            <div class="as-note">Если в этом году акты уже составлялись вне Ассистента, нумерация продолжится с этого номера</div></div>
-        </div>
+        <div class="field-label">Организация — как в документах</div><input class="field-input" id="gOrg" value="${esc(g.orgName)}" style="max-width:360px">
+        <div class="as-note" style="margin-top:8px">Номера актов Центр не ставит — их пишут на бумаге от руки, в акте под номер пустая черта.</div>
       </div>
       <div class="as-note" style="margin:-4px 0 14px">Заявка на доступ, отделы и начальники — в Настройках → Заявка на доступ.</div>
       <div class="form-foot"><div class="actions"><button class="btn btn-wire" id="gSave">Сохранить</button></div></div>
@@ -380,7 +381,7 @@ function asstSettingsGeneral(box, g) {
   box.querySelector("#gSave").onclick = async () => {
     try {
       await api("/assistant/settings/general", { method: "PUT", body: {
-        orgName: box.querySelector("#gOrg").value, actStart: box.querySelector("#gStart").value,
+        orgName: box.querySelector("#gOrg").value,
       } });
       asstRefsCache = null;
       toast("Сохранено");
@@ -413,6 +414,32 @@ async function asstDictEditor(box, dictId, general, onChange) {
       try { await api(`/assistant/settings/dict/${dictId}/${b.dataset.rm}`, { method: "DELETE" }); asstRefsCache = null; reload(); } catch (e) { toast(e.message, true); }
     };
   });
+  return items;
+}
+
+/**
+ * Над справочником подписантов: админы ИТ Центра (администраторы и
+ * исполнители ИТ), которых в нём нет, и кнопка перенести их. Пока в
+ * справочнике нет ни одного админа ИТ, в актах предлагаются как раз они —
+ * но без должностей: должности и порядок подписей задаются только здесь.
+ */
+function asstItAdminsHint(box, general, items, onDone) {
+  const inList = new Set(items.filter((p) => p.role === "responsible").map((p) => p.name.trim().toLowerCase()));
+  const missing = (general.itAdmins || []).filter((n) => !inList.has(n.toLowerCase()));
+  if (!missing.length) { box.innerHTML = ""; return; }
+  box.innerHTML = `<div class="note-box" style="align-items:center;justify-content:space-between;font-size:12.5px">
+    <div>${inList.size
+      ? `Админы ИТ из Центра, которых нет в списке: <b>${esc(missing.join(", "))}</b>.`
+      : `Админов ИТ в списке пока нет — в актах предлагаются администраторы и исполнители ИТ из Центра: <b>${esc(missing.join(", "))}</b>, без должностей. Перенесите их в список, чтобы вписать должности и порядок подписей.`}</div>
+    <button class="btn btn-ghost" style="white-space:nowrap" data-import>${icon("plus", 15)} Добавить в список</button></div>`;
+  box.querySelector("[data-import]").onclick = async () => {
+    try {
+      const r = await api("/assistant/settings/people/it-admins", { method: "POST" });
+      asstRefsCache = null;
+      toast(r.added.length ? `Добавлено: ${r.added.length}. Откройте каждого и впишите должность` : "Все уже в списке");
+      onDone();
+    } catch (e) { toast(e.message, true); }
+  };
 }
 
 function asstDictForm(dictId, item, general, onSaved) {

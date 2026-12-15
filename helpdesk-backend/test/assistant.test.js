@@ -60,8 +60,6 @@ async function справочники(Adm) {
   for (const p of [
     { role: "boss", name: "Главный Г.Г.", name_dat: "Главному Г.Г.", post: "Руководитель", post_dat: "Руководителю" },
     { role: "responsible", name: "Составитель С.С.", post: "Ведущий специалист-эксперт" },
-    { role: "chair", name: "Председательский П.П.", post: "Заместитель руководителя" },
-    { role: "member", name: "Членов Ч.Ч.", post: "Главный специалист-эксперт" },
   ]) assert.strictEqual((await Adm.post("/api/assistant/settings/dict/people", p)).status, 201);
 }
 
@@ -125,7 +123,9 @@ test("справочник отделов: правка, повтор имени
   assert.strictEqual((await Adm.put(`/api/assistant/settings/dict/depts/${it.id}`, { chief_name_dat: "" })).status, 200);
   assert.strictEqual((await Adm.get("/api/assistant/settings/general")).json.itChiefDatMissing, true, "админ увидит предупреждение");
   assert.strictEqual((await Adm.put("/api/assistant/settings/general", { itDept: "Нет такого" })).status, 400);
-  assert.strictEqual((await Adm.post("/api/assistant/settings/dict/people", { role: "it_chief", name: "X" })).status, 400, "роль начальника ИТ убрана");
+  for (const role of ["it_chief", "chair", "member"]) {
+    assert.strictEqual((await Adm.post("/api/assistant/settings/dict/people", { role, name: "X" })).status, 400, `роли ${role} больше нет`);
+  }
   assert.strictEqual((await Adm.get("/api/assistant/settings/dict/nope")).status, 404);
 });
 
@@ -194,8 +194,8 @@ test("шаблоны: загрузка своего, проверка при з�
   assert.match(docText((await download(app, U, `/api/assistant/access/${tid}/doc`)).buf), /Служебная записка/);
 });
 
-test("акты на ремонт вручную: техника, неисправности, работы, запчасти; служебная записка по желанию", async (t) => {
-  const { app, Adm, It, It2 } = await стенд(t);
+test("акты на ремонт вручную: техника, неисправности, работы, запчасти; служебная записка по желанию; номер — от руки", async (t) => {
+  const { app, db, Adm, It, It2 } = await стенд(t);
   await справочники(Adm);
   const body = {
     date: "2026-09-12", with_memo: true,
@@ -211,11 +211,12 @@ test("акты на ремонт вручную: техника, неиспра�
 
   const act = await It.post("/api/assistant/acts/repair", body);
   assert.strictEqual(act.status, 201, JSON.stringify(act.json));
-  assert.strictEqual(act.json.num, 1);
-  const files = readZip((await download(app, It2, `/api/assistant/acts/${act.json.id}/download`)).buf);
+  const zip = await download(app, It2, `/api/assistant/acts/${act.json.id}/download`);
+  assert.match(decodeURIComponent(zip.disposition), /Акты на ремонт от 12\.09\.2026 — Принтер пробный, инв\. № И-0001\.zip/);
+  const files = readZip(zip.buf);
   assert.strictEqual(files.size, 3, "неисправности, ремонт, записка на запчасти");
   const repair = docText([...files.entries()].find(([n]) => n.includes("Акт о ремонте"))[1]);
-  for (const s of ["№ 1", "12.09.2026", "Принтер пробный", "И-0001", "Замена термоузла", "Термоузел пробный", "Замена ролика", "Ролик пробный", "00-03",
+  for (const s of ["работ № ________", "12.09.2026", "Принтер пробный", "И-0001", "Замена термоузла", "Термоузел пробный", "Замена ролика", "Ролик пробный", "00-03",
     "термоузел, непригодный", "Составитель С.С.", "Начальник отдела информационных ресурсов и технологий", "Айтишный А.А.", "УТВЕРЖДАЮ", "Главный Г.Г."]) {
     assert.ok(repair.includes(s), `в акте есть «${s}»`);
   }
@@ -227,6 +228,11 @@ test("акты на ремонт вручную: техника, неиспра�
   const docs = (await It.get(`/api/assistant/acts/${plain.json.id}`)).json.act.docs.map((d) => d.kind);
   assert.deepStrictEqual(docs, ["defect", "repair"]);
   assert.match(docText((await download(app, It, `/api/assistant/acts/${plain.json.id}/download?doc=repair`)).buf), /Замена ролика/);
+  // Акт, составленный, когда Центр ещё ставил номера, скачивается со своим номером.
+  db.prepare("UPDATE asst_acts SET num = 5, data = json_set(data, '$.actNumber', '5') WHERE id = ?").run(plain.json.id);
+  const numberedOld = await download(app, It, `/api/assistant/acts/${plain.json.id}/download?doc=repair`);
+  assert.match(docText(numberedOld.buf), /работ № 5от/);
+  assert.match(decodeURIComponent(numberedOld.disposition), /5\. Акт о ремонте от 12\.09\.2026\.docx/);
 
   assert.strictEqual((await It2.delete(`/api/assistant/acts/${act.json.id}`)).status, 403);
   assert.strictEqual((await It.delete(`/api/assistant/acts/${act.json.id}`)).status, 200);
@@ -246,22 +252,78 @@ test("ведомость по картриджам вручную: Word и Excel
   const [docx] = [...files.entries()].filter(([n]) => n.endsWith(".docx")).map(([, b]) => b);
   const text = docText(docx);
   assert.ok(text.includes("сентябрь") && text.includes("Итого: 3 шт.") && text.includes("Картридж пробный"), text);
+  assert.deepStrictEqual([...files.keys()].sort(), ["Ведомость картриджей за сентябрь 2026.xlsx", "Ведомость на списание картриджей за сентябрь 2026.docx"]);
   const [xlsx] = [...files.entries()].filter(([n]) => n.endsWith(".xlsx")).map(([, b]) => b);
   assert.ok(readFirstSheet(xlsx).some((row) => row.includes("Картридж выдуманный") && row.includes("00-01")));
 });
 
-test("акт на списание вручную: комиссия из справочника, нумерация с заданного номера, архив нескольких актов", async (t) => {
-  const { app, Adm, It } = await стенд(t);
+test("акт на списание: по бланку отдела ИТ — без номера и даты, недостатки с номерами, две подписи в порядке списка", async (t) => {
+  const { app, db, Adm, It } = await стенд(t);
   await справочники(Adm);
-  const w = await It.post("/api/assistant/acts/writeoff", { name: "Монитор пробный", inv: "И-0002", commissioned: "02.02.2011", reason: "Не включается, выгорела матрица", date: "2026-09-15" });
-  assert.strictEqual(w.status, 201, JSON.stringify(w.json));
-  assert.strictEqual((await It.post("/api/assistant/acts/writeoff", { name: "Без номера" })).status, 400);
-  const text = docText((await download(app, It, `/api/assistant/acts/${w.json.id}/download`)).buf);
-  for (const s of ["Монитор пробный", "И-0002", "02.02.2011", "выгорела матрица", "Председательский П.П.", "Членов Ч.Ч.", "УТВЕРЖДАЮ"]) assert.ok(text.includes(s), s);
+  // Второй админ ИТ — выше «Составителя» по порядку: в акте его подпись первой.
+  const zam = (await Adm.post("/api/assistant/settings/dict/people", { role: "responsible", name: "Заместов З.З.", post: "Зам. начальника отдела", sort: 1 })).json.id;
+  const sost = db.prepare("SELECT id FROM asst_people WHERE name = 'Составитель С.С.'").get().id;
+  assert.strictEqual((await Adm.put(`/api/assistant/settings/dict/people/${sost}`, { sort: 2 })).status, 200);
+  const refs = (await It.get("/api/assistant/refs")).json;
+  assert.deepStrictEqual(refs.responsibles.map((p) => p.name), ["Заместов З.З.", "Составитель С.С."]);
 
-  await Adm.put("/api/assistant/settings/general", { actStart: 40 });
-  const w2 = await It.post("/api/assistant/acts/writeoff", { name: "Сканер пробный", inv: "И-0003", reason: "Сломан", date: `${new Date().getFullYear()}-01-10` });
-  assert.strictEqual(w2.json.num, 40);
-  const both = await download(app, It, `/api/assistant/acts/zip?ids=${w.json.id},${w2.json.id}`);
-  assert.strictEqual(readZip(both.buf).size, 2);
+  const body = { name: "МФУ пробное", inv: "И-0002", commissioned: "02.02.2011", reason: "1. Износ механизма подачи бумаги\nНе включается", responsible_id: sost, second_id: zam };
+  const w = await It.post("/api/assistant/acts/writeoff", body);
+  assert.strictEqual(w.status, 201, JSON.stringify(w.json));
+  assert.strictEqual((await It.post("/api/assistant/acts/writeoff", { name: "Без инвентарного" })).status, 400);
+  assert.strictEqual((await It.post("/api/assistant/acts/writeoff", { ...body, second_id: "u999" })).status, 400, "чужой подписант");
+
+  const dl = await download(app, It, `/api/assistant/acts/${w.json.id}/download`);
+  assert.match(decodeURIComponent(dl.disposition), /Акт на списание — МФУ пробное, инв\. № И-0002\.docx/);
+  const text = docText(dl.buf);
+  for (const s of ["_______ № __________", "Липецкстат", "АКТ", "технического состояния",
+    "В результате осмотра и тестирования МФУ пробное инвентарный № И-0002, в эксплуатацию введён в 02.02.2011 г., выявлены недостатки:",
+    "1. Износ механизма подачи бумаги", "2. Не включается", "Рекомендуется списание"]) assert.ok(text.includes(s), s);
+  assert.ok(text.indexOf("Зам. начальника отдела") < text.indexOf("Заместов З.З.") && text.indexOf("Заместов З.З.") < text.indexOf("Ведущий специалист-эксперт")
+    && text.indexOf("Ведущий специалист-эксперт") < text.indexOf("Составитель С.С."), "подписи — в порядке списка, а не выбора");
+  for (const s of ["УТВЕРЖДАЮ", "1. 1.", String(new Date().getFullYear())]) assert.ok(!text.includes(s), `нет «${s}»`);
+
+  // Без даты ввода в эксплуатацию — без этой части фразы; без второй подписи — одна.
+  const w2 = await It.post("/api/assistant/acts/writeoff", { name: "МФУ пробное", inv: "И-0002", reason: "Сломано", responsible_id: zam });
+  const text2 = docText((await download(app, It, `/api/assistant/acts/${w2.json.id}/download`)).buf);
+  assert.ok(text2.includes("инвентарный № И-0002, выявлены недостатки:") && !text2.includes("введён"), text2);
+  assert.ok(text2.includes("Заместов З.З.") && !text2.includes("Составитель С.С."));
+
+  // Реестр — от новых к старым; два акта на одну технику в архиве не затирают друг друга.
+  const list = (await It.get("/api/assistant/acts")).json.acts;
+  assert.deepStrictEqual(list.map((a) => a.id), [w2.json.id, w.json.id]);
+  const both = readZip((await download(app, It, `/api/assistant/acts/zip?ids=${w.json.id},${w2.json.id}`)).buf);
+  assert.strictEqual(both.size, 2);
+
+  // Акт, составленный до нового бланка: недостатки одним текстом, подписывал составитель.
+  const old = db.prepare("INSERT INTO asst_acts (year, num, type, date, title, data, created_by) VALUES (2026, 7, 'writeoff', '2026-09-15', 'Старый', ?, ?)")
+    .run(JSON.stringify({ orgName: "Липецкстат", tecName: "Сканер старый", tecInventory: "И-0003", tecDate: "", tecDefect: "Сломан", responsiblePost: "Ведущий", responsibleName: "Прежний П.П." }),
+      db.prepare("SELECT id FROM users WHERE ad_login = 'it1'").get().id);
+  const oldText = docText((await download(app, It, `/api/assistant/acts/${old.lastInsertRowid}/download`)).buf);
+  assert.ok(oldText.includes("1. Сломан") && oldText.includes("Прежний П.П."), oldText);
+});
+
+test("админы ИТ: пока справочник пуст — из пользователей Центра, «Составил» — я; перенос в справочник", async (t) => {
+  const { db, ids, Adm, It } = await стенд(t);
+  // Админы ИТ — администраторы и исполнители ИТ из домена; локальные учётки не люди.
+  db.prepare(`UPDATE users SET auth_type = 'ad' WHERE id IN (${[ids.admin, ids.it, ids.it2, ids.hoz, ids.user].join(",")})`).run();
+  const refs = (await It.get("/api/assistant/refs")).json;
+  assert.deepStrictEqual(refs.responsibles.map((p) => p.name), ["Опытов О.О.", "Пробников П.П.", "Стендов С.С."]);
+  assert.strictEqual(refs.myResponsibleId, `u${ids.it}`);
+
+  const w = await It.post("/api/assistant/acts/writeoff", { name: "Монитор пробный", inv: "И-0005", reason: "Не включается", responsible_id: `u${ids.it}`, second_id: `u${ids.admin}` });
+  assert.strictEqual(w.status, 201, JSON.stringify(w.json));
+  const general = (await Adm.get("/api/assistant/settings/general")).json;
+  assert.deepStrictEqual(general.itAdmins, ["Опытов О.О.", "Пробников П.П.", "Стендов С.С."]);
+
+  await Adm.post("/api/assistant/settings/dict/people", { role: "responsible", name: "Пробников П.П.", post: "Ведущий специалист-эксперт" });
+  const imp = await Adm.post("/api/assistant/settings/people/it-admins");
+  assert.strictEqual(imp.status, 200);
+  assert.deepStrictEqual(imp.json.added, ["Опытов О.О.", "Стендов С.С."], "кто уже есть — не повторяется");
+  assert.deepStrictEqual((await Adm.post("/api/assistant/settings/people/it-admins")).json.added, []);
+  assert.strictEqual((await It.post("/api/assistant/settings/people/it-admins")).status, 403);
+
+  const after = (await It.get("/api/assistant/refs")).json;
+  assert.ok(after.responsibles.every((p) => typeof p.id === "number"), "теперь — из справочника");
+  assert.strictEqual(after.myResponsibleId, after.responsibles.find((p) => p.name === "Пробников П.П.").id);
 });

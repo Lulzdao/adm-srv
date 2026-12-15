@@ -3,7 +3,8 @@
 // Все акты заполняются вручную: акты на ремонт (о неисправностях и о ремонте,
 // по желанию — служебная записка на запчасти), акт на списание оборудования и
 // ведомость на списание картриджей за месяц. Готовые тексты неисправностей и
-// причин списания — из справочников в настройках.
+// причин списания — из справочников в настройках. «Составил» — из админов ИТ
+// (Настройки → Акты → Подписанты), по умолчанию — сам составитель.
 
 let actsYear = null;
 
@@ -43,10 +44,10 @@ async function renderAsstActs(main) {
       return;
     }
     $("aList").innerHTML = `
-      <div class="as-table-wrap"><table class="as-table"><thead><tr><th style="width:28px"></th><th>№</th><th>Дата</th><th>Вид</th><th>Что</th><th>Составил</th><th></th></tr></thead>
+      <div class="as-table-wrap"><table class="as-table"><thead><tr><th style="width:28px"></th><th>Дата</th><th>Вид</th><th>Что</th><th>Составил</th><th></th></tr></thead>
       <tbody>${data.acts.map((a) => `<tr>
         <td><input type="checkbox" class="a-cb" data-id="${a.id}" ${selected.has(a.id) ? "checked" : ""}></td>
-        <td><b>${a.num}</b></td><td class="nowrap">${esc(asstRuDate(a.date))}</td>
+        <td class="nowrap">${esc(asstRuDate(a.date))}</td>
         <td><span class="as-badge ${a.type === "repair" ? "blue" : a.type === "cartridges" ? "violet" : "orange"}">${esc(a.typeLabel)}</span></td>
         <td>${esc(a.title)}</td>
         <td class="as-sub">${esc(a.author)}</td>
@@ -95,12 +96,22 @@ function actRowsEditor(box, cols, { addLabel = "Добавить строку", 
   };
 }
 
-function responsibleSelect(refs, id) {
+/**
+ * Выбор из админов ИТ (Настройки → Акты → Подписанты; пока там пусто —
+ * администраторы и исполнители ИТ Центра). selected — кого выбрать; по
+ * умолчанию себя, если я в списке. none — подпись пункта «никого».
+ */
+function responsibleSelect(refs, id, { selected, none } = {}) {
   if (!refs.responsibles.length) {
-    return `<div class="as-note">Составителей актов нет в справочнике — ${state.user.is_admin ? "добавьте их в настройках («Подписанты актов»)" : "попросите администратора добавить"}; поле подписи останется пустым.</div>`;
+    return `<div class="as-note">Админов ИТ в списке нет — ${state.user.is_admin ? "добавьте их в Настройках → Акты → Подписанты" : "попросите администратора добавить"}; подпись останется пустой.</div>`;
   }
-  return `<select id="${id}" class="field-select">${refs.responsibles.map((r) => `<option value="${r.id}">${esc(r.name)}${r.post ? ` — ${esc(r.post)}` : ""}</option>`).join("")}</select>`;
+  const pick = String(selected ?? refs.myResponsibleId ?? refs.responsibles[0].id);
+  return `<select id="${id}" class="field-select">${none ? `<option value="">${esc(none)}</option>` : ""}${refs.responsibles.map((r) => `
+    <option value="${esc(r.id)}" ${String(r.id) === pick ? "selected" : ""}>${esc(r.name)}${r.post ? ` — ${esc(r.post)}` : ""}</option>`).join("")}</select>`;
 }
+
+/** id подписанта из списка — как пришёл с сервера: число из справочника или "u12". */
+const signerId = (sel) => (!sel || sel.value === "" ? null : /^\d+$/.test(sel.value) ? Number(sel.value) : sel.value);
 
 // ---- Акты на ремонт ----------------------------------------------------------
 
@@ -108,7 +119,7 @@ async function repairActDialog(onDone) {
   let refs;
   try { refs = await asstRefs(true); } catch (e) { toast(e.message, true); return; }
   const m = asstModal("Акты на ремонт", `
-    <div class="as-note" style="margin-bottom:14px">Будут составлены акт о неисправностях и акт о ремонте с одним номером.</div>
+    <div class="as-note" style="margin-bottom:14px">Будут составлены акт о неисправностях и акт о ремонте. Номер в них ставят от руки — под него пустая черта.</div>
     <div class="as-sec">Техника</div>
     <div id="raEq"></div>
     ${refs.rules.length ? `<div class="as-sec" style="margin-top:14px">Типовая неисправность</div>
@@ -151,11 +162,11 @@ async function repairActDialog(onDone) {
     try {
       const r = await api("/assistant/acts/repair", { method: "POST", body: {
         equipment: eq.rows(), defects: $("raDef").value, works: $("raWorks").value, parts: parts.rows(),
-        remains: $("raRem").value, date: $("raDate").value, responsible_id: resp ? Number(resp.value) : null,
+        remains: $("raRem").value, date: $("raDate").value, responsible_id: signerId(resp),
         with_memo: $("raMemo").checked,
       } });
       m.close();
-      toast(`Акт № ${r.num} составлен`);
+      toast("Акты составлены");
       asstDownload(`/assistant/acts/${r.id}/download`);
       onDone();
     } catch (e) { $("raErr").textContent = e.message; }
@@ -189,10 +200,10 @@ async function cartridgesDialog(onDone) {
     const resp = m.el.querySelector("#cmResp");
     try {
       const r = await api("/assistant/acts/cartridges", { method: "POST", body: {
-        month: m.el.querySelector("#cmMonth").value, rows: rows.rows(), responsible_id: resp ? Number(resp.value) : null,
+        month: m.el.querySelector("#cmMonth").value, rows: rows.rows(), responsible_id: signerId(resp),
       } });
       m.close();
-      toast(`Ведомость № ${r.num} составлена`);
+      toast("Ведомость составлена");
       asstDownload(`/assistant/acts/${r.id}/download`);
       onDone();
     } catch (e) { m.el.querySelector("#cmErr").textContent = e.message; }
@@ -201,36 +212,63 @@ async function cartridgesDialog(onDone) {
 
 // ---- Акт на списание ----------------------------------------------------------
 
+// Дату и номер на бланке пишут от руки — в форме их нет. Подписывают двое из
+// админов ИТ; в акте подписи идут в порядке списка из настроек.
 async function writeoffDialog(onDone) {
   let refs;
   try { refs = await asstRefs(true); } catch (e) { toast(e.message, true); return; }
+  const people = refs.responsibles;
+  const mine = String(refs.myResponsibleId ?? (people[0] ? people[0].id : ""));
+  const other = people.find((p) => String(p.id) !== mine);
   const m = asstModal("Акт на списание оборудования", `
+    <div class="as-note" style="margin-bottom:14px">Дату и номер вписывают в акт от руки — под них оставлены пустые черты. Подписи идут в порядке списка админов ИТ (Настройки → Акты → Подписанты).</div>
     <div class="as-grid">
-      <div class="as-f wide"><div class="field-label">Оборудование *</div><input class="field-input" id="woName" placeholder="Наименование"></div>
+      <div class="as-f wide"><div class="field-label">Оборудование *</div><input class="field-input" id="woName" placeholder="МФУ XEROX 5745"></div>
       <div class="as-f"><div class="field-label">Инвентарный номер *</div><input class="field-input mono" id="woInv"></div>
-      <div class="as-f"><div class="field-label">Введено в эксплуатацию</div><input class="field-input" id="woDate" placeholder="01.06.2016"></div>
+      <div class="as-f"><div class="field-label">Введено в эксплуатацию</div><input class="field-input" id="woDate" placeholder="12.01.2011"></div>
       ${refs.reasons.length ? `<div class="as-f wide"><div class="field-label">Готовая причина</div>
         <div class="as-chips">${refs.reasons.map((r) => `<button type="button" class="as-chip" data-r="${r.id}">${esc(r.title)}</button>`).join("")}</div></div>` : ""}
-      <div class="as-f wide"><div class="field-label">Выявленные недостатки *</div><textarea class="field-input" id="woReason" rows="3"></textarea></div>
-      <div class="as-f"><div class="field-label">Дата акта</div><input type="date" class="field-input" id="woAct" value="${asstToday()}"></div>
+      <div class="as-f wide"><div class="field-label">Выявленные недостатки * — по одному на строку, номера проставятся сами</div><textarea class="field-input" id="woReason" rows="3"></textarea></div>
       <div class="as-f"><div class="field-label">Составил</div>${responsibleSelect(refs, "woResp")}</div>
+      <div class="as-f"><div class="field-label">Вторая подпись</div>${people.length ? responsibleSelect(refs, "woSecond", { selected: other ? other.id : "", none: "— без второй подписи —" }) : ""}</div>
+      <div class="as-f wide"><div class="as-note" id="woPosts"></div></div>
     </div>
     <div class="td-form-foot"><span class="td-form-err" id="woErr"></span>
       <button class="btn btn-text" data-cancel>Отмена</button><button class="btn btn-wire" data-save>${icon("download", 15)} Составить</button></div>`, { wide: true });
   const $ = (id) => m.el.querySelector("#" + id);
+  const resp = $("woResp"), second = $("woSecond");
+  // Подпись без должности — в акте слева от фамилии пусто: лучше сказать заранее.
+  const notePosts = () => {
+    const ids = [signerId(resp), signerId(second)].filter((x) => x !== null).map(String);
+    const bare = people.filter((p) => ids.includes(String(p.id)) && !p.post).map((p) => p.name);
+    $("woPosts").textContent = bare.length
+      ? `Не указана должность: ${bare.join(", ")} — в акте слева от фамилии будет пусто. Должности вписывают в Настройках → Акты → Подписанты.`
+      : "";
+  };
+  if (resp && second) {
+    // Выбрали в «Составил» того же, кто во второй подписи, — вторым ставим другого.
+    resp.addEventListener("change", () => {
+      if (second.value === resp.value) {
+        const alt = people.find((p) => String(p.id) !== resp.value);
+        second.value = alt ? String(alt.id) : "";
+      }
+      notePosts();
+    });
+    second.addEventListener("change", notePosts);
+  }
+  notePosts();
   m.el.querySelectorAll("[data-r]").forEach((b) => {
     b.onclick = () => { $("woReason").value = refs.reasons.find((r) => r.id === Number(b.dataset.r)).reason; };
   });
   m.el.querySelector("[data-cancel]").onclick = m.close;
   m.el.querySelector("[data-save]").onclick = async () => {
-    const resp = $("woResp");
     try {
       const r = await api("/assistant/acts/writeoff", { method: "POST", body: {
         name: $("woName").value, inv: $("woInv").value, commissioned: $("woDate").value, reason: $("woReason").value,
-        date: $("woAct").value, responsible_id: resp ? Number(resp.value) : null,
+        responsible_id: signerId(resp), second_id: signerId(second),
       } });
       m.close();
-      toast(`Акт № ${r.num} составлен`);
+      toast("Акт составлен");
       asstDownload(`/assistant/acts/${r.id}/download`);
       onDone();
     } catch (e) { $("woErr").textContent = e.message; }

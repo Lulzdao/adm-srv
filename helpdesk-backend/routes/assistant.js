@@ -64,9 +64,7 @@ const parseId = (raw) => (/^[1-9]\d{0,17}$/.test(String(raw)) ? Number(raw) : nu
 // справочника отделов (отдел ИТ выбирается в Настройках → Заявка на доступ).
 const ROLES = {
   boss: "Руководитель (утверждает акты)",
-  responsible: "Составитель актов",
-  chair: "Председатель комиссии по списанию",
-  member: "Член комиссии по списанию",
+  responsible: "Админ ИТ — составляет и подписывает акты",
 };
 
 const DICTS = {
@@ -163,13 +161,18 @@ module.exports = function assistantRoutes(db) {
 
   router.get("/refs", (req, res) => {
     const s = A.settings(db);
+    const signers = A.actSigners(db);
+    // Себя в «Составил» выбирать не нужно: узнаём по фамилии с инициалами.
+    const me = A.shortName(req.session.user.full_name).toLowerCase();
+    const mine = signers.find((p) => p.name.trim().toLowerCase() === me);
     res.json({
       orgName: s.orgName,
       programs: s.programs,
       posts: s.posts,
       accessTypes: Object.entries(A.ACCESS_TYPES).map(([id, t]) => ({ id, label: t.label, short: t.short })),
       depts: db.prepare("SELECT name FROM asst_depts ORDER BY sort, name").all(),
-      responsibles: db.prepare("SELECT id, name, post FROM asst_people WHERE role = 'responsible' ORDER BY sort, name").all(),
+      responsibles: signers,
+      myResponsibleId: mine ? mine.id : null,
       reasons: db.prepare("SELECT id, title, reason FROM asst_writeoff_reasons ORDER BY title").all(),
       rules: db.prepare("SELECT id, title, defect, repair_works, remains FROM asst_repair_rules ORDER BY sort, title").all(),
       // Отдел сотрудника из AD — только чтобы выбрать его в списке по умолчанию.
@@ -303,7 +306,6 @@ module.exports = function assistantRoutes(db) {
 
   admin.get("/general", (req, res) => {
     const s = A.settings(db);
-    const year = new Date().getFullYear();
     res.json({
       ...s,
       accessDepts: departments.map((d) => d.name),
@@ -313,10 +315,20 @@ module.exports = function assistantRoutes(db) {
       orgDepts: db.prepare("SELECT name FROM asst_depts ORDER BY sort, name").all().map((r) => r.name),
       // У начальника отдела ИТ нет ФИО «кому?» — в шапке записки будет несклонённое.
       itChiefDatMissing: !!s.itDept && !(A.dept(db, s.itDept) || {}).chief_name_dat,
-      actStart: Number(getSetting(db, `asst_act_start_${year}`)) || 1,
-      year,
       roles: ROLES,
+      // Админы ИТ из пользователей Центра — чтобы показать, кого нет в справочнике.
+      itAdmins: A.itAdmins(db).map((p) => p.name),
     });
+  });
+
+  // Перенести админов ИТ из пользователей Центра в справочник подписантов —
+  // тех, кого там ещё нет. Дальше им вписывают должности и порядок.
+  admin.post("/people/it-admins", (req, res) => {
+    const have = new Set(A.people(db, "responsible").map((p) => p.name.trim().toLowerCase()));
+    const add = A.itAdmins(db).filter((p) => !have.has(p.name.toLowerCase()));
+    const insert = db.prepare("INSERT INTO asst_people (role, name, post) VALUES ('responsible', ?, '')");
+    for (const p of add) insert.run(p.name);
+    res.json({ added: add.map((p) => p.name) });
   });
 
   admin.put("/general", handle((req, res) => {
@@ -351,10 +363,6 @@ module.exports = function assistantRoutes(db) {
       A.setJson(db, "asst_program_executors", clean);
     }
     if (b.posts !== undefined) A.setJson(db, "asst_posts", list(b.posts, "Должности"));
-    if (b.actStart !== undefined) {
-      const n = int(b.actStart, { field: "Первый номер акта", min: 1, max: 99999 });
-      setSetting(db, `asst_act_start_${new Date().getFullYear()}`, String(n));
-    }
     res.json({ ok: true });
   }));
 

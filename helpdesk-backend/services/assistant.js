@@ -5,7 +5,7 @@ const { fillDocx, DOCX_TYPE } = require("./docx");
 // ============================================================================
 //  Ассистент: общее для его разделов
 //
-//  Справочники, шаблоны документов, нумерация актов. Сами
+//  Справочники, шаблоны документов. Сами
 //  разделы — в routes/assistant*.js и routes/mailings.js.
 // ============================================================================
 
@@ -19,11 +19,11 @@ const TEMPLATES = {
   },
   defect: {
     label: "Акт о выявленных неисправностях (дефектах)",
-    tags: "actNumber, date, approveBlock, responsiblePost, responsibleName, chiefPost, chiefName; списки {#tecToRepair}: name, inventoryNum, location; {#defects}: defectsName, count; {#defectRepair}: repairWorks, count",
+    tags: "date, approveBlock, responsiblePost, responsibleName, chiefPost, chiefName; списки {#tecToRepair}: name, inventoryNum, location; {#defects}: defectsName, count; {#defectRepair}: repairWorks, count. Номер ставят от руки",
   },
   repair: {
     label: "Акт о проведении ремонтно-восстановительных работ",
-    tags: "actNumber, date, approveBlock, remains, responsiblePost, responsibleName, chiefPost, chiefName; списки {#tecToRepair}: name, inventoryNum, location; {#repair}: repairWorks, name, nomenclature, count",
+    tags: "date, approveBlock, remains, responsiblePost, responsibleName, chiefPost, chiefName; списки {#tecToRepair}: name, inventoryNum, location; {#repair}: repairWorks, name, nomenclature, count. Номер ставят от руки",
   },
   parts_memo: {
     label: "Служебная записка на запасные части",
@@ -31,7 +31,7 @@ const TEMPLATES = {
   },
   writeoff: {
     label: "Акт технического состояния (списание оборудования)",
-    tags: "actNumber, date, approveBlock, tecName, tecInventory, tecDate, tecDefect, chairPost, chairName, membersLine, responsiblePost, responsibleName, chiefPost, chiefName; список {#members}: post, name",
+    tags: "orgName, tecName, tecInventory, tecDate, tecDefect (недостатки одним текстом), responsiblePost, responsibleName (составил), chiefPost, chiefName, approveBlock; списки {#defects}: n, text; {#signers}: post, name (подписи по порядку). Номера и даты нет — их пишут от руки",
   },
   cartridges: {
     label: "Ведомость на списание картриджей",
@@ -179,15 +179,47 @@ function commonFields(db, now = new Date()) {
   };
 }
 
-/** Составитель акта: из справочника «составители» по id или первый. */
+/**
+ * Админы ИТ из пользователей Центра: администраторы и исполнители ИТ,
+ * входящие через домен (локальные и общие учётки — не люди). Должностей у
+ * пользователей нет — их вписывают, когда переносят людей в справочник.
+ * id вида "u12" — чтобы не спутать с id справочника.
+ */
+function itAdmins(db) {
+  return db.prepare(`
+    SELECT id, full_name FROM users
+    WHERE auth_type = 'ad' AND (is_admin = 1 OR role = 'it' OR roles LIKE '%,it,%')
+    ORDER BY full_name
+  `).all()
+    .map((u) => ({ id: `u${u.id}`, name: shortName(u.full_name), post: "" }))
+    .filter((p) => p.name);
+}
+
+/**
+ * Кто составляет и подписывает акты — «Админы ИТ» из справочника (роль
+ * responsible), по порядку. Пока справочник пуст — админы ИТ из пользователей
+ * Центра: список есть сразу, а настроить его (должности, порядок, лишних
+ * убрать) — в Настройках → Акты → Подписанты.
+ */
+function actSigners(db) {
+  const list = db.prepare("SELECT id, name, post FROM asst_people WHERE role = 'responsible' ORDER BY sort, name").all();
+  return list.length ? list : itAdmins(db);
+}
+
+/** Подписант по id из формы (число из справочника или "u12"); нет такого — null. */
+function actSigner(db, id) {
+  if (id === undefined || id === null || id === "") return null;
+  return actSigners(db).find((p) => String(p.id) === String(id)) || null;
+}
+
+/** Составитель акта: по id или первый в списке. */
 function responsible(db, id) {
-  const r = (id && db.prepare("SELECT * FROM asst_people WHERE id = ? AND role = 'responsible'").get(id))
-    || person(db, "responsible") || {};
+  const r = actSigner(db, id) || actSigners(db)[0] || {};
   return { responsiblePost: r.post || "", responsibleName: r.name || "" };
 }
 
 // ---------------------------------------------------------------------------
-//  Шаблоны и нумерация
+//  Шаблоны
 // ---------------------------------------------------------------------------
 
 /** Действующий шаблон: загруженный администратором или встроенный. */
@@ -198,12 +230,6 @@ function templateOf(db, kind) {
 
 function renderDoc(db, kind, data) {
   return fillDocx(templateOf(db, kind), data);
-}
-
-/** Следующий номер акта в году — не меньше первого номера из настроек. */
-function nextActNumber(db, year) {
-  const row = db.prepare("SELECT MAX(num) AS n FROM asst_acts WHERE year = ?").get(year);
-  return Math.max((row.n || 0) + 1, Number(getSetting(db, `asst_act_start_${year}`)) || 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -226,6 +252,7 @@ module.exports = {
   TEMPLATES, ACCESS_TYPES, MONTHS,
   setJson, settings,
   CHIEF, deptGen,
-  today, ruDate, isIsoDate, shortName, people, person, dept, itChief, commonFields, responsible,
-  templateOf, renderDoc, nextActNumber, sendFile, safeFileName,
+  today, ruDate, isIsoDate, shortName, people, person, dept, itChief, commonFields,
+  itAdmins, actSigners, actSigner, responsible,
+  templateOf, renderDoc, sendFile, safeFileName,
 };

@@ -140,7 +140,7 @@ test("встроенные шаблоны собираются и заполня
     defects: [{ defectsName: "износ", count: 1 }], defectRepair: [{ repairWorks: "замена", count: 1 }],
     repair: [{ repairWorks: "замена", name: "Фьюзер", nomenclature: "00-1", count: 1 }],
     parts: [{ name: "Фьюзер", nomenclature: "00-1", count: 1 }],
-    repairCartridges: [{ num: 1, name: "Картридж", count: 2 }], members: [{ post: "эксперт", name: "Тестов Т.Т." }],
+    repairCartridges: [{ num: 1, name: "Картридж", count: 2 }], signers: [{ post: "эксперт", name: "Тестов Т.Т." }],
   };
   for (const kind of KINDS) {
     const out = docXml(fillDocx(defaultTemplate(kind), data));

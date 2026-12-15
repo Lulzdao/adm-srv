@@ -53,7 +53,7 @@ const SETTINGS_CATS = [
     render: (box) => renderAudit(box) },
 
   { id: "acts", group: "Ассистент", label: "Акты", icon: "receipt", tone: "jade",
-    sub: "Организация и нумерация, подписанты, неисправности, шаблоны документов", keys: "подписанты неисправности причины списания бланки организация нумерация",
+    sub: "Организация, подписанты, неисправности, шаблоны документов", keys: "подписанты неисправности причины списания бланки организация",
     tabs: [["general", "Общие"], ["people", "Подписанты"], ["rules", "Неисправности"], ["templates", "Шаблоны документов"]]
       .map(([id, label]) => ({ id, label, render: (box) => renderAsstSettings(box, id) })) },
   { id: "mailings", group: "Ассистент", label: "Рассылки", icon: "mail", tone: "blue",
