@@ -447,8 +447,10 @@ function dropAssistantExtras(db) {
   const exists = (t) => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t);
   const gone = ["asst_journal", "asst_transfers", "asst_links", "asst_equipment", "asst_parts"].filter(exists);
   for (const t of gone) db.exec(`DROP TABLE ${t}`);
-  db.prepare(`DELETE FROM settings WHERE key LIKE 'asst_equipment_imported_%' OR key LIKE 'asst_parts_imported_%'`).run();
-  if (exists("asst_people")) db.prepare("DELETE FROM asst_people WHERE role IN ('deputy', 'it_chief')").run();
+  // asst_act_start_<год> — «первый номер акта»: номера на актах ставят от руки, Центр их не считает.
+  db.prepare(`DELETE FROM settings WHERE key LIKE 'asst_equipment_imported_%' OR key LIKE 'asst_parts_imported_%' OR key LIKE 'asst_act_start_%'`).run();
+  // Комиссии по списанию у отдела нет: акт подписывают админы ИТ.
+  if (exists("asst_people")) db.prepare("DELETE FROM asst_people WHERE role IN ('deputy', 'it_chief', 'chair', 'member')").run();
   // Должность начальника и склонение названия отдела подставляются сами, ФИО
   // «кого?» нигде не нужно — столбцы под них в справочнике отделов лишние.
   if (exists("asst_depts")) {

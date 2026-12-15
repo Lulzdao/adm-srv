@@ -14,11 +14,11 @@ const A = require("../services/assistant");
 //    • акт на списание оборудования;
 //    • ведомость на списание картриджей за месяц — Word и Excel.
 //
-//  Все акты идут в реестр. Акты на ремонт и ведомости — с номером в пределах
-//  года; на акте на списание номер и дату пишут от руки, поэтому он идёт без
-//  номера (num = 0) и нумерацию остальных не занимает. В реестре хранятся
-//  данные, по которым акт собран, — скачать его ещё раз можно в любой момент,
-//  и он выйдет таким же (кроме бланка: действует тот шаблон, что загружен сейчас).
+//  Все акты идут в реестр. Номера на актах ставят от руки — Центр их не
+//  считает: у новых актов num = 0, номер остаётся только у составленных до
+//  этого. В реестре хранятся данные, по которым акт собран, — скачать его ещё
+//  раз можно в любой момент, и он выйдет таким же (кроме бланка: действует
+//  тот шаблон, что загружен сейчас).
 // ============================================================================
 
 const fail = (msg) => { throw new Invalid(msg); };
@@ -61,6 +61,19 @@ function rowsOf(value, { field, min = 0, max }) {
 /** Недостатки по одному на строку, с номерами; номера, вписанные руками («1.», «2)»), убираем. */
 const numbered = (text) => lines(text).map((s) => s.replace(/^\d+\s*[.)]\s*/, "")).filter(Boolean).map((t, i) => ({ n: i + 1, text: t }));
 
+/**
+ * Имя файла без расширения. Старые акты — с номером, как раньше; новые — по
+ * содержанию: технике, а у ведомости — месяцу. «/» и прочее, чего не бывает в
+ * имени файла, убираем.
+ */
+function fileBase(act, data, docName) {
+  if (act.num) return `${act.num}. ${docName} от ${A.ruDate(act.date)}`;
+  const what = act.type === "cartridges" ? `за ${data.month} ${data.year}`
+    : act.type === "writeoff" ? `— ${act.title}` // дату на нём пишут от руки
+    : `от ${A.ruDate(act.date)} — ${act.title}`;
+  return A.safeFileName(`${docName} ${what}`).slice(0, 100);
+}
+
 /** Документы акта: [{kind, name, buf}]. */
 function actDocuments(db, act) {
   const data = JSON.parse(act.data);
@@ -73,8 +86,7 @@ function actDocuments(db, act) {
   const docs = data.docs || ACT_TYPES[act.type].docs;
   const out = docs.map((kind) => ({
     kind,
-    // Без номера — по технике: «/» и прочее, чего не бывает в имени файла, убираем.
-    name: act.num ? `${act.num}. ${DOC_NAMES[kind]} от ${A.ruDate(act.date)}.docx` : `${A.safeFileName(`${DOC_NAMES[kind]} — ${act.title}`).slice(0, 100)}.docx`,
+    name: `${fileBase(act, data, DOC_NAMES[kind])}.docx`,
     buf: A.renderDoc(db, kind, data),
   }));
   // К ведомости по картриджам — та же таблица в Excel: её удобно сверять и
@@ -82,7 +94,7 @@ function actDocuments(db, act) {
   if (act.type === "cartridges") {
     out.push({
       kind: "cartridges_xlsx",
-      name: `${act.num}. Ведомость картриджей за ${data.month} ${data.year}.xlsx`,
+      name: `${fileBase(act, data, "Ведомость картриджей")}.xlsx`,
       buf: buildXlsx([{
         name: "Ведомость",
         title: "Ведомость на списание картриджей и расходных материалов",
@@ -116,21 +128,12 @@ module.exports = function actRoutes(db) {
     res.json({ acts: rows.map((r) => ({ ...r, typeLabel: ACT_TYPES[r.type].label })), year, years, types: ACT_TYPES });
   });
 
-  /** В реестр. withNumber: false — акт без номера (num = 0), очередной номер он не берёт. */
-  function saveAct(type, date, title, data, userId, { withNumber = true } = {}) {
+  /** В реестр — без номера: номера на актах ставят от руки. */
+  function saveAct(type, date, title, data, userId) {
     const year = Number(date.slice(0, 4));
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const num = withNumber ? A.nextActNumber(db, year) : 0;
-      if (withNumber) data.actNumber = String(num);
-      const info = db.prepare("INSERT INTO asst_acts (year, num, type, date, title, data, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)")
-        .run(year, num, type, date, title, JSON.stringify(data), userId);
-      db.exec("COMMIT");
-      return { id: Number(info.lastInsertRowid), num, year };
-    } catch (err) {
-      db.exec("ROLLBACK");
-      throw err;
-    }
+    const info = db.prepare("INSERT INTO asst_acts (year, num, type, date, title, data, created_by) VALUES (?, 0, ?, ?, ?, ?, ?)")
+      .run(year, type, date, title, JSON.stringify(data), userId);
+    return { id: Number(info.lastInsertRowid), year };
   }
 
   const actDate = (v) => (v === undefined || v === null || v === "" ? A.today() : A.isIsoDate(v) ? v : fail("Дата акта — в виде ГГГГ-ММ-ДД"));
@@ -199,8 +202,8 @@ module.exports = function actRoutes(db) {
     res.status(201).json(saveAct("cartridges", date, `Картриджи за ${data.month} ${data.year}`, data, req.session.user.id));
   }));
 
-  // Акт на списание: дату и номер на бланке пишут от руки — в реестр он идёт с
-  // сегодняшней датой и без номера. Подписывают двое из админов ИТ: «Составил»
+  // Акт на списание: дату на бланке пишут от руки — в реестр он идёт с
+  // сегодняшней датой. Подписывают двое из админов ИТ: «Составил»
   // и «Вторая подпись»; в акте — в порядке списка, а не выбора.
   router.post("/acts/writeoff", handle((req, res) => {
     const b = req.body || {};
@@ -219,18 +222,13 @@ module.exports = function actRoutes(db) {
     const second = pick(b.second_id, "Вторая подпись");
     const signers = list.filter((p) => (first && String(p.id) === String(first.id)) || (second && String(p.id) === String(second.id)))
       .map((p) => ({ post: p.post || "", name: p.name }));
-    const chair = A.person(db, "chair") || {};
-    const members = A.people(db, "member").map((p) => ({ post: p.post || "", name: p.name }));
     const { date: _today, ...base } = A.commonFields(db);
     const data = {
       ...base,
       responsiblePost: (first && first.post) || "", responsibleName: (first && first.name) || "",
       tecName, tecInventory, tecDate, tecDefect, defects, signers,
-      // Комиссии во встроенном бланке нет — она для своего, загруженного в настройках.
-      chairPost: chair.post || "", chairName: chair.name || "",
-      members, membersLine: members.map((p) => [p.post, p.name].filter(Boolean).join(" ")).join(", "),
     };
-    res.status(201).json(saveAct("writeoff", A.today(), `${tecName}, инв. № ${tecInventory}`.slice(0, 300), data, req.session.user.id, { withNumber: false }));
+    res.status(201).json(saveAct("writeoff", A.today(), `${tecName}, инв. № ${tecInventory}`.slice(0, 300), data, req.session.user.id));
   }));
 
   function actFromParams(req, res) {
@@ -248,7 +246,7 @@ module.exports = function actRoutes(db) {
     if (docs.length === 1) return A.sendFile(res, docs[0].buf, docs[0].name);
     const zip = new ZipBuilder();
     for (const d of docs) zip.add(d.name, d.buf);
-    A.sendFile(res, zip.finish(), `Акт № ${act.num} от ${A.ruDate(act.date)}.zip`, "application/zip");
+    A.sendFile(res, zip.finish(), `${fileBase(act, JSON.parse(act.data), ACT_TYPES[act.type].label)}.zip`, "application/zip");
   }));
 
   // Несколько актов одним архивом.

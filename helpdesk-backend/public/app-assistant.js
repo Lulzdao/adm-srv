@@ -319,7 +319,7 @@ const ASST_DICTS = {
   },
   people: {
     title: "Подписанты актов", add: "Добавить",
-    sub: "Админы ИТ выбираются в актах в «Составил» (в акте на списание — ещё «Вторая подпись»); подписи в акте идут по «Порядку»: меньше — выше. Руководитель — в «УТВЕРЖДАЮ» актов на ремонт и ведомости. Председатель и члены комиссии — только для своего бланка акта на списание, во встроенном их нет. Начальник отдела ИТ берётся из справочника отделов (Настройки → Заявка на доступ)",
+    sub: "Админы ИТ выбираются в актах в «Составил» (в акте на списание — ещё «Вторая подпись»); подписи в акте идут по «Порядку»: меньше — выше. Руководитель — в «УТВЕРЖДАЮ» актов на ремонт и ведомости. Начальник отдела ИТ берётся из справочника отделов (Настройки → Заявка на доступ)",
     cols: [["role", "Роль"], ["name", "Фамилия И.О."], ["post", "Должность"], ["sort", "Порядок"]],
     fields: [
       ["role", "Роль *", "", "role"], ["name", "Фамилия И.О. *", "Иванов И.И."], ["name_dat", "Фамилия И.О. — кому?", "Иванову И.И."],
@@ -372,12 +372,8 @@ function asstSettingsGeneral(box, g) {
   box.innerHTML = `
     <div class="form-narrow" style="margin:0;max-width:760px">
       <div class="form-card">
-        <div class="form-row" style="margin-bottom:0">
-          <div><div class="field-label">Организация — как в документах</div><input class="field-input" id="gOrg" value="${esc(g.orgName)}"></div>
-          <div><div class="field-label">Первый номер акта в ${g.year} году</div>
-            <input class="field-input" id="gStart" type="number" min="1" value="${g.actStart}" style="max-width:160px;margin-bottom:4px">
-            <div class="as-note">Если в этом году акты уже составлялись вне Ассистента, нумерация продолжится с этого номера</div></div>
-        </div>
+        <div class="field-label">Организация — как в документах</div><input class="field-input" id="gOrg" value="${esc(g.orgName)}" style="max-width:360px">
+        <div class="as-note" style="margin-top:8px">Номера актов Центр не ставит — их пишут на бумаге от руки, в акте под номер пустая черта.</div>
       </div>
       <div class="as-note" style="margin:-4px 0 14px">Заявка на доступ, отделы и начальники — в Настройках → Заявка на доступ.</div>
       <div class="form-foot"><div class="actions"><button class="btn btn-wire" id="gSave">Сохранить</button></div></div>
@@ -385,7 +381,7 @@ function asstSettingsGeneral(box, g) {
   box.querySelector("#gSave").onclick = async () => {
     try {
       await api("/assistant/settings/general", { method: "PUT", body: {
-        orgName: box.querySelector("#gOrg").value, actStart: box.querySelector("#gStart").value,
+        orgName: box.querySelector("#gOrg").value,
       } });
       asstRefsCache = null;
       toast("Сохранено");

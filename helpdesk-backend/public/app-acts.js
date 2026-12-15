@@ -44,10 +44,10 @@ async function renderAsstActs(main) {
       return;
     }
     $("aList").innerHTML = `
-      <div class="as-table-wrap"><table class="as-table"><thead><tr><th style="width:28px"></th><th>№</th><th>Дата</th><th>Вид</th><th>Что</th><th>Составил</th><th></th></tr></thead>
+      <div class="as-table-wrap"><table class="as-table"><thead><tr><th style="width:28px"></th><th>Дата</th><th>Вид</th><th>Что</th><th>Составил</th><th></th></tr></thead>
       <tbody>${data.acts.map((a) => `<tr>
         <td><input type="checkbox" class="a-cb" data-id="${a.id}" ${selected.has(a.id) ? "checked" : ""}></td>
-        <td>${a.num ? `<b>${a.num}</b>` : `<span class="as-sub" title="Номер вписывают в акт от руки">б/н</span>`}</td><td class="nowrap">${esc(asstRuDate(a.date))}</td>
+        <td class="nowrap">${esc(asstRuDate(a.date))}</td>
         <td><span class="as-badge ${a.type === "repair" ? "blue" : a.type === "cartridges" ? "violet" : "orange"}">${esc(a.typeLabel)}</span></td>
         <td>${esc(a.title)}</td>
         <td class="as-sub">${esc(a.author)}</td>
@@ -119,7 +119,7 @@ async function repairActDialog(onDone) {
   let refs;
   try { refs = await asstRefs(true); } catch (e) { toast(e.message, true); return; }
   const m = asstModal("Акты на ремонт", `
-    <div class="as-note" style="margin-bottom:14px">Будут составлены акт о неисправностях и акт о ремонте с одним номером.</div>
+    <div class="as-note" style="margin-bottom:14px">Будут составлены акт о неисправностях и акт о ремонте. Номер в них ставят от руки — под него пустая черта.</div>
     <div class="as-sec">Техника</div>
     <div id="raEq"></div>
     ${refs.rules.length ? `<div class="as-sec" style="margin-top:14px">Типовая неисправность</div>
@@ -166,7 +166,7 @@ async function repairActDialog(onDone) {
         with_memo: $("raMemo").checked,
       } });
       m.close();
-      toast(`Акт № ${r.num} составлен`);
+      toast("Акты составлены");
       asstDownload(`/assistant/acts/${r.id}/download`);
       onDone();
     } catch (e) { $("raErr").textContent = e.message; }
@@ -203,7 +203,7 @@ async function cartridgesDialog(onDone) {
         month: m.el.querySelector("#cmMonth").value, rows: rows.rows(), responsible_id: signerId(resp),
       } });
       m.close();
-      toast(`Ведомость № ${r.num} составлена`);
+      toast("Ведомость составлена");
       asstDownload(`/assistant/acts/${r.id}/download`);
       onDone();
     } catch (e) { m.el.querySelector("#cmErr").textContent = e.message; }
@@ -221,7 +221,7 @@ async function writeoffDialog(onDone) {
   const mine = String(refs.myResponsibleId ?? (people[0] ? people[0].id : ""));
   const other = people.find((p) => String(p.id) !== mine);
   const m = asstModal("Акт на списание оборудования", `
-    <div class="as-note" style="margin-bottom:14px">Дату и номер вписывают в акт от руки — под них оставлены пустые строки. Подписи идут в порядке списка админов ИТ (Настройки → Акты → Подписанты).</div>
+    <div class="as-note" style="margin-bottom:14px">Дату и номер вписывают в акт от руки — под них оставлены пустые черты. Подписи идут в порядке списка админов ИТ (Настройки → Акты → Подписанты).</div>
     <div class="as-grid">
       <div class="as-f wide"><div class="field-label">Оборудование *</div><input class="field-input" id="woName" placeholder="МФУ XEROX 5745"></div>
       <div class="as-f"><div class="field-label">Инвентарный номер *</div><input class="field-input mono" id="woInv"></div>

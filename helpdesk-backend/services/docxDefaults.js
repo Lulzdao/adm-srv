@@ -10,7 +10,8 @@ const { escapeXml } = require("./docx");
 //  те же, что здесь (и те же, что были в прежнем «Ассистенте»).
 //
 //  В этих шаблонах нет ни одной фамилии: всё, что зависит от людей, приходит
-//  из справочников метками.
+//  из справочников метками. Номеров актов тоже нет — их ставят от руки, в
+//  бланке под номер пустая черта.
 // ============================================================================
 
 const FONT = "Times New Roman";
@@ -108,6 +109,10 @@ const addressee = () => [
   p("{bossFIOD}", { align: "right", after: 18 }),
 ];
 
+// Номер акта ставят от руки — пустая черта. Номер есть только у актов,
+// составленных, когда Центр их ещё считал: они скачиваются с ним.
+const handNumber = "{#actNumber}{actNumber}{/}{^actNumber}________{/}";
+
 const BUILDERS = {
   access: () => docx([
     ...addressee(),
@@ -133,7 +138,7 @@ const BUILDERS = {
 
   defect: () => docx([
     p("{approveBlock}", { align: "right", after: 12 }),
-    p("Акт о выявленных неисправностях (дефектах) № {actNumber}", { align: "center", bold: true }),
+    p(`Акт о выявленных неисправностях (дефектах) № ${handNumber}`, { align: "center", bold: true }),
     p("от {date}", { align: "center", after: 12 }),
     p("Оборудование:", { bold: true, after: 4 }),
     table({
@@ -163,7 +168,7 @@ const BUILDERS = {
 
   repair: () => docx([
     p("{approveBlock}", { align: "right", after: 12 }),
-    p("Акт о проведении ремонтно-восстановительных работ № {actNumber}", { align: "center", bold: true }),
+    p(`Акт о проведении ремонтно-восстановительных работ № ${handNumber}`, { align: "center", bold: true }),
     p("от {date}", { align: "center", after: 12 }),
     p("Оборудование:", { bold: true, after: 4 }),
     table({

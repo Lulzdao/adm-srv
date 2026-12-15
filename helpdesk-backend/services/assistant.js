@@ -5,7 +5,7 @@ const { fillDocx, DOCX_TYPE } = require("./docx");
 // ============================================================================
 //  Ассистент: общее для его разделов
 //
-//  Справочники, шаблоны документов, нумерация актов. Сами
+//  Справочники, шаблоны документов. Сами
 //  разделы — в routes/assistant*.js и routes/mailings.js.
 // ============================================================================
 
@@ -19,11 +19,11 @@ const TEMPLATES = {
   },
   defect: {
     label: "Акт о выявленных неисправностях (дефектах)",
-    tags: "actNumber, date, approveBlock, responsiblePost, responsibleName, chiefPost, chiefName; списки {#tecToRepair}: name, inventoryNum, location; {#defects}: defectsName, count; {#defectRepair}: repairWorks, count",
+    tags: "date, approveBlock, responsiblePost, responsibleName, chiefPost, chiefName; списки {#tecToRepair}: name, inventoryNum, location; {#defects}: defectsName, count; {#defectRepair}: repairWorks, count. Номер ставят от руки",
   },
   repair: {
     label: "Акт о проведении ремонтно-восстановительных работ",
-    tags: "actNumber, date, approveBlock, remains, responsiblePost, responsibleName, chiefPost, chiefName; списки {#tecToRepair}: name, inventoryNum, location; {#repair}: repairWorks, name, nomenclature, count",
+    tags: "date, approveBlock, remains, responsiblePost, responsibleName, chiefPost, chiefName; списки {#tecToRepair}: name, inventoryNum, location; {#repair}: repairWorks, name, nomenclature, count. Номер ставят от руки",
   },
   parts_memo: {
     label: "Служебная записка на запасные части",
@@ -31,7 +31,7 @@ const TEMPLATES = {
   },
   writeoff: {
     label: "Акт технического состояния (списание оборудования)",
-    tags: "orgName, tecName, tecInventory, tecDate, tecDefect (недостатки одним текстом), responsiblePost, responsibleName (составил), chiefPost, chiefName, approveBlock, chairPost, chairName, membersLine; списки {#defects}: n, text; {#signers}: post, name (подписи по порядку); {#members}: post, name. Номера и даты нет — их пишут от руки",
+    tags: "orgName, tecName, tecInventory, tecDate, tecDefect (недостатки одним текстом), responsiblePost, responsibleName (составил), chiefPost, chiefName, approveBlock; списки {#defects}: n, text; {#signers}: post, name (подписи по порядку). Номера и даты нет — их пишут от руки",
   },
   cartridges: {
     label: "Ведомость на списание картриджей",
@@ -219,7 +219,7 @@ function responsible(db, id) {
 }
 
 // ---------------------------------------------------------------------------
-//  Шаблоны и нумерация
+//  Шаблоны
 // ---------------------------------------------------------------------------
 
 /** Действующий шаблон: загруженный администратором или встроенный. */
@@ -230,12 +230,6 @@ function templateOf(db, kind) {
 
 function renderDoc(db, kind, data) {
   return fillDocx(templateOf(db, kind), data);
-}
-
-/** Следующий номер акта в году — не меньше первого номера из настроек. */
-function nextActNumber(db, year) {
-  const row = db.prepare("SELECT MAX(num) AS n FROM asst_acts WHERE year = ?").get(year);
-  return Math.max((row.n || 0) + 1, Number(getSetting(db, `asst_act_start_${year}`)) || 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -260,5 +254,5 @@ module.exports = {
   CHIEF, deptGen,
   today, ruDate, isIsoDate, shortName, people, person, dept, itChief, commonFields,
   itAdmins, actSigners, actSigner, responsible,
-  templateOf, renderDoc, nextActNumber, sendFile, safeFileName,
+  templateOf, renderDoc, sendFile, safeFileName,
 };

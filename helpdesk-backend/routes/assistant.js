@@ -65,8 +65,6 @@ const parseId = (raw) => (/^[1-9]\d{0,17}$/.test(String(raw)) ? Number(raw) : nu
 const ROLES = {
   boss: "Руководитель (утверждает акты)",
   responsible: "Админ ИТ — составляет и подписывает акты",
-  chair: "Председатель комиссии по списанию",
-  member: "Член комиссии по списанию",
 };
 
 const DICTS = {
@@ -308,7 +306,6 @@ module.exports = function assistantRoutes(db) {
 
   admin.get("/general", (req, res) => {
     const s = A.settings(db);
-    const year = new Date().getFullYear();
     res.json({
       ...s,
       accessDepts: departments.map((d) => d.name),
@@ -318,8 +315,6 @@ module.exports = function assistantRoutes(db) {
       orgDepts: db.prepare("SELECT name FROM asst_depts ORDER BY sort, name").all().map((r) => r.name),
       // У начальника отдела ИТ нет ФИО «кому?» — в шапке записки будет несклонённое.
       itChiefDatMissing: !!s.itDept && !(A.dept(db, s.itDept) || {}).chief_name_dat,
-      actStart: Number(getSetting(db, `asst_act_start_${year}`)) || 1,
-      year,
       roles: ROLES,
       // Админы ИТ из пользователей Центра — чтобы показать, кого нет в справочнике.
       itAdmins: A.itAdmins(db).map((p) => p.name),
@@ -368,10 +363,6 @@ module.exports = function assistantRoutes(db) {
       A.setJson(db, "asst_program_executors", clean);
     }
     if (b.posts !== undefined) A.setJson(db, "asst_posts", list(b.posts, "Должности"));
-    if (b.actStart !== undefined) {
-      const n = int(b.actStart, { field: "Первый номер акта", min: 1, max: 99999 });
-      setSetting(db, `asst_act_start_${new Date().getFullYear()}`, String(n));
-    }
     res.json({ ok: true });
   }));
 
