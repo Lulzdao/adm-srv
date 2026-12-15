@@ -14,9 +14,11 @@ const A = require("../services/assistant");
 //    • акт на списание оборудования;
 //    • ведомость на списание картриджей за месяц — Word и Excel.
 //
-//  Все акты идут в реестр с номером в пределах года. В реестре хранятся данные,
-//  по которым акт собран, — скачать его ещё раз можно в любой момент, и он
-//  выйдет таким же (кроме бланка: действует тот шаблон, что загружен сейчас).
+//  Все акты идут в реестр. Акты на ремонт и ведомости — с номером в пределах
+//  года; на акте на списание номер и дату пишут от руки, поэтому он идёт без
+//  номера (num = 0) и нумерацию остальных не занимает. В реестре хранятся
+//  данные, по которым акт собран, — скачать его ещё раз можно в любой момент,
+//  и он выйдет таким же (кроме бланка: действует тот шаблон, что загружен сейчас).
 // ============================================================================
 
 const fail = (msg) => { throw new Invalid(msg); };
@@ -56,13 +58,23 @@ function rowsOf(value, { field, min = 0, max }) {
   return list.map((r) => (r && typeof r === "object" ? r : {}));
 }
 
+/** Недостатки по одному на строку, с номерами; номера, вписанные руками («1.», «2)»), убираем. */
+const numbered = (text) => lines(text).map((s) => s.replace(/^\d+\s*[.)]\s*/, "")).filter(Boolean).map((t, i) => ({ n: i + 1, text: t }));
+
 /** Документы акта: [{kind, name, buf}]. */
 function actDocuments(db, act) {
   const data = JSON.parse(act.data);
+  // Акты на списание, составленные до бланка с подписями админов ИТ: недостатки
+  // были одним текстом, подписывал составитель.
+  if (act.type === "writeoff") {
+    if (!data.defects) data.defects = numbered(data.tecDefect);
+    if (!data.signers) data.signers = data.responsibleName ? [{ post: data.responsiblePost || "", name: data.responsibleName }] : [];
+  }
   const docs = data.docs || ACT_TYPES[act.type].docs;
   const out = docs.map((kind) => ({
     kind,
-    name: `${act.num}. ${DOC_NAMES[kind]} от ${A.ruDate(act.date)}.docx`,
+    // Без номера — по технике: «/» и прочее, чего не бывает в имени файла, убираем.
+    name: act.num ? `${act.num}. ${DOC_NAMES[kind]} от ${A.ruDate(act.date)}.docx` : `${A.safeFileName(`${DOC_NAMES[kind]} — ${act.title}`).slice(0, 100)}.docx`,
     buf: A.renderDoc(db, kind, data),
   }));
   // К ведомости по картриджам — та же таблица в Excel: её удобно сверять и
@@ -98,18 +110,19 @@ module.exports = function actRoutes(db) {
     const year = Number(req.query.year) || new Date().getFullYear();
     const rows = db.prepare(`
       SELECT a.id, a.year, a.num, a.type, a.date, a.title, a.created_by, a.created_at, u.full_name AS author
-      FROM asst_acts a JOIN users u ON u.id = a.created_by WHERE a.year = ? ORDER BY a.num DESC
+      FROM asst_acts a JOIN users u ON u.id = a.created_by WHERE a.year = ? ORDER BY a.id DESC
     `).all(year);
     const years = db.prepare("SELECT DISTINCT year FROM asst_acts ORDER BY year DESC").all().map((r) => r.year);
     res.json({ acts: rows.map((r) => ({ ...r, typeLabel: ACT_TYPES[r.type].label })), year, years, types: ACT_TYPES });
   });
 
-  function saveAct(type, date, title, data, userId) {
+  /** В реестр. withNumber: false — акт без номера (num = 0), очередной номер он не берёт. */
+  function saveAct(type, date, title, data, userId, { withNumber = true } = {}) {
     const year = Number(date.slice(0, 4));
     db.exec("BEGIN IMMEDIATE");
     try {
-      const num = A.nextActNumber(db, year);
-      data.actNumber = String(num);
+      const num = withNumber ? A.nextActNumber(db, year) : 0;
+      if (withNumber) data.actNumber = String(num);
       const info = db.prepare("INSERT INTO asst_acts (year, num, type, date, title, data, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)")
         .run(year, num, type, date, title, JSON.stringify(data), userId);
       db.exec("COMMIT");
@@ -186,22 +199,38 @@ module.exports = function actRoutes(db) {
     res.status(201).json(saveAct("cartridges", date, `Картриджи за ${data.month} ${data.year}`, data, req.session.user.id));
   }));
 
+  // Акт на списание: дату и номер на бланке пишут от руки — в реестр он идёт с
+  // сегодняшней датой и без номера. Подписывают двое из админов ИТ: «Составил»
+  // и «Вторая подпись»; в акте — в порядке списка, а не выбора.
   router.post("/acts/writeoff", handle((req, res) => {
     const b = req.body || {};
-    const date = actDate(b.date);
     const tecName = str(b.name, { field: "Оборудование", max: 300, required: true });
     const tecInventory = str(b.inv, { field: "Инвентарный номер", max: 60, required: true });
     const tecDate = str(b.commissioned, { field: "Дата ввода в эксплуатацию", max: 30 }) || "";
     const tecDefect = str(b.reason, { field: "Недостатки", max: 2000, required: true });
+    const defects = numbered(tecDefect);
+    if (!defects.length) fail("Впишите выявленные недостатки");
+    const list = A.actSigners(db);
+    const pick = (id, field) => {
+      if (id === undefined || id === null || id === "") return null;
+      return A.actSigner(db, id) || fail(`«${field}»: такого человека нет в списке админов ИТ — обновите страницу`);
+    };
+    const first = pick(b.responsible_id, "Составил") || list[0] || null;
+    const second = pick(b.second_id, "Вторая подпись");
+    const signers = list.filter((p) => (first && String(p.id) === String(first.id)) || (second && String(p.id) === String(second.id)))
+      .map((p) => ({ post: p.post || "", name: p.name }));
     const chair = A.person(db, "chair") || {};
     const members = A.people(db, "member").map((p) => ({ post: p.post || "", name: p.name }));
+    const { date: _today, ...base } = A.commonFields(db);
     const data = {
-      ...common(b, date),
-      tecName, tecInventory, tecDate, tecDefect,
+      ...base,
+      responsiblePost: (first && first.post) || "", responsibleName: (first && first.name) || "",
+      tecName, tecInventory, tecDate, tecDefect, defects, signers,
+      // Комиссии во встроенном бланке нет — она для своего, загруженного в настройках.
       chairPost: chair.post || "", chairName: chair.name || "",
       members, membersLine: members.map((p) => [p.post, p.name].filter(Boolean).join(" ")).join(", "),
     };
-    res.status(201).json(saveAct("writeoff", date, `${tecName}, инв. № ${tecInventory}`.slice(0, 300), data, req.session.user.id));
+    res.status(201).json(saveAct("writeoff", A.today(), `${tecName}, инв. № ${tecInventory}`.slice(0, 300), data, req.session.user.id, { withNumber: false }));
   }));
 
   function actFromParams(req, res) {
@@ -226,9 +255,18 @@ module.exports = function actRoutes(db) {
   router.get("/acts/zip", handle((req, res) => {
     const ids = String(req.query.ids || "").split(",").map(parseId).filter(Boolean).slice(0, 100);
     if (!ids.length) fail("Не выбраны акты");
-    const acts = db.prepare(`SELECT * FROM asst_acts WHERE id IN (${ids.map(() => "?").join(",")}) ORDER BY year, num`).all(...ids);
+    const acts = db.prepare(`SELECT * FROM asst_acts WHERE id IN (${ids.map(() => "?").join(",")}) ORDER BY id`).all(...ids);
     const zip = new ZipBuilder();
-    for (const act of acts) for (const d of actDocuments(db, act)) zip.add(d.name, d.buf);
+    // Два акта на списание одной и той же техники назывались бы одинаково.
+    const used = new Set();
+    for (const act of acts) {
+      for (const d of actDocuments(db, act)) {
+        let name = d.name;
+        for (let i = 2; used.has(name); i++) name = d.name.replace(/(\.\w+)$/, ` (${i})$1`);
+        used.add(name);
+        zip.add(name, d.buf);
+      }
+    }
     A.sendFile(res, zip.finish(), `акты ${A.today()}.zip`, "application/zip");
   }));
 

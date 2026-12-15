@@ -31,7 +31,7 @@ const TEMPLATES = {
   },
   writeoff: {
     label: "Акт технического состояния (списание оборудования)",
-    tags: "actNumber, date, approveBlock, tecName, tecInventory, tecDate, tecDefect, chairPost, chairName, membersLine, responsiblePost, responsibleName, chiefPost, chiefName; список {#members}: post, name",
+    tags: "orgName, tecName, tecInventory, tecDate, tecDefect (недостатки одним текстом), responsiblePost, responsibleName (составил), chiefPost, chiefName, approveBlock, chairPost, chairName, membersLine; списки {#defects}: n, text; {#signers}: post, name (подписи по порядку); {#members}: post, name. Номера и даты нет — их пишут от руки",
   },
   cartridges: {
     label: "Ведомость на списание картриджей",
@@ -179,10 +179,42 @@ function commonFields(db, now = new Date()) {
   };
 }
 
-/** Составитель акта: из справочника «составители» по id или первый. */
+/**
+ * Админы ИТ из пользователей Центра: администраторы и исполнители ИТ,
+ * входящие через домен (локальные и общие учётки — не люди). Должностей у
+ * пользователей нет — их вписывают, когда переносят людей в справочник.
+ * id вида "u12" — чтобы не спутать с id справочника.
+ */
+function itAdmins(db) {
+  return db.prepare(`
+    SELECT id, full_name FROM users
+    WHERE auth_type = 'ad' AND (is_admin = 1 OR role = 'it' OR roles LIKE '%,it,%')
+    ORDER BY full_name
+  `).all()
+    .map((u) => ({ id: `u${u.id}`, name: shortName(u.full_name), post: "" }))
+    .filter((p) => p.name);
+}
+
+/**
+ * Кто составляет и подписывает акты — «Админы ИТ» из справочника (роль
+ * responsible), по порядку. Пока справочник пуст — админы ИТ из пользователей
+ * Центра: список есть сразу, а настроить его (должности, порядок, лишних
+ * убрать) — в Настройках → Акты → Подписанты.
+ */
+function actSigners(db) {
+  const list = db.prepare("SELECT id, name, post FROM asst_people WHERE role = 'responsible' ORDER BY sort, name").all();
+  return list.length ? list : itAdmins(db);
+}
+
+/** Подписант по id из формы (число из справочника или "u12"); нет такого — null. */
+function actSigner(db, id) {
+  if (id === undefined || id === null || id === "") return null;
+  return actSigners(db).find((p) => String(p.id) === String(id)) || null;
+}
+
+/** Составитель акта: по id или первый в списке. */
 function responsible(db, id) {
-  const r = (id && db.prepare("SELECT * FROM asst_people WHERE id = ? AND role = 'responsible'").get(id))
-    || person(db, "responsible") || {};
+  const r = actSigner(db, id) || actSigners(db)[0] || {};
   return { responsiblePost: r.post || "", responsibleName: r.name || "" };
 }
 
@@ -226,6 +258,7 @@ module.exports = {
   TEMPLATES, ACCESS_TYPES, MONTHS,
   setJson, settings,
   CHIEF, deptGen,
-  today, ruDate, isIsoDate, shortName, people, person, dept, itChief, commonFields, responsible,
+  today, ruDate, isIsoDate, shortName, people, person, dept, itChief, commonFields,
+  itAdmins, actSigners, actSigner, responsible,
   templateOf, renderDoc, nextActNumber, sendFile, safeFileName,
 };
